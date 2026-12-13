@@ -3,6 +3,7 @@ import {
   BookOpen,
   Camera,
   ChefHat,
+  ClipboardPaste,
   Cloud,
   Download,
   FileSpreadsheet,
@@ -1194,24 +1195,31 @@ export function App() {
                     <span>Noch kein Foto vorhanden</span>
                   </div>
                 )}
-                <div className="no-print absolute bottom-3 right-3 flex flex-wrap gap-2 justify-end">
+                <div className="no-print absolute bottom-3 right-3 flex items-center gap-2">
                   <button
                     onClick={() => openWebImageSearch(selectedRecipe)}
                     disabled={!isOnline}
-                    className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow disabled:opacity-50"
+                    title="Bild im Netz suchen"
+                    aria-label="Bild im Netz suchen"
+                    className="p-2.5 rounded-xl bg-white/95 text-[#1F4235] shadow hover:bg-white disabled:opacity-50"
                   >
-                    <Globe className="w-4 h-4" /> Bild im Netz suchen
+                    <Globe className="w-5 h-5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => pasteRecipePhotoFromClipboard(selectedRecipe.id)}
-                    className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow"
-                    title="Kopiertes Bild oder Bild-URL aus der Zwischenablage einfügen (oder Cmd/Strg+V)"
+                    title="Bild oder Link aus Zwischenablage einfügen (Cmd/Strg+V)"
+                    aria-label="Bild oder Link aus Zwischenablage einfügen"
+                    className="p-2.5 rounded-xl bg-white/95 text-[#1F4235] shadow hover:bg-white"
                   >
-                    📋 Aus Zwischenablage
+                    <ClipboardPaste className="w-5 h-5" />
                   </button>
-                  <label className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow cursor-pointer">
-                    <Camera className="w-4 h-4" /> Foto aufnehmen
+                  <label
+                    title="Foto aufnehmen"
+                    aria-label="Foto aufnehmen"
+                    className="p-2.5 rounded-xl bg-white/95 text-[#1F4235] shadow hover:bg-white cursor-pointer flex items-center justify-center"
+                  >
+                    <Camera className="w-5 h-5" />
                     <input
                       type="file"
                       accept="image/*"
