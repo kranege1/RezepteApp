@@ -1,13 +1,15 @@
 import { KITCHEN_SYNONYMS, type Recipe } from '@rezepte/shared';
 
 const NON_INGREDIENT_PATTERN =
-  /^(schwierigkeitsgrad|zubereitungszeit|ruhezeit|backzeit|kochzeit|gesamtzeit|brennwert|kalorien|nährwerte|verfasser|quelle|autor|kategorie|bewertung|wertung|zutaten|zubereitung|hinweis|anmerkung|bemerkung|mit\s+\w+|für\s+\d+|ergibt\s+\d+|ca\.?\s*\d+\s*min|portion|personen|http|www\.|gestr\s*tl|von$|und$|oder$|mit$|für$)/i;
+  /^(schwierigkeitsgrad|zubereitungszeit|ruhezeit|backzeit|kochzeit|gesamtzeit|brennwert|kalorien|nährwerte|verfasser|quelle|autor|kategorie|bewertung|wertung|zutaten|zubereitung|hinweis|anmerkung|bemerkung|tipp|achtung|merke|statt\s+|alternativ|mit\s+\w+|für\s+\d+|ergibt\s+\d+|ca\.?\s*\d+\s*min|portion|personen|http|www\.|gestr\s*tl|von$|und$|oder$|mit$|für$)/i;
 
 export function isNonIngredientMetadata(rawName: string): boolean {
   const trimmed = rawName.trim();
   if (trimmed.length < 2) return true;
   if (NON_INGREDIENT_PATTERN.test(trimmed)) return true;
   if (/^\d/.test(trimmed)) return true;
+  if (/->|=>/.test(trimmed)) return true;
+  if (trimmed.length > 55 && /[.,;!?]/.test(trimmed)) return true;
   return false;
 }
 

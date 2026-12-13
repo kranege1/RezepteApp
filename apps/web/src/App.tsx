@@ -25,7 +25,12 @@ import { searchRecipes } from './utils/search';
 import { collectSourceGroups, getRecipeSourceGroup } from './utils/sources';
 import { optimizeImageFile, optimizeSquareIcon } from './utils/imageOptimizer';
 import { fetchImageAsBlob, searchWebImagesForDish, type WebImageCandidate } from './utils/imageSearch';
-import { buildIngredientSearchTerm, buildRecipeImageSearchQuery, normalizeIngredientKey } from './utils/ingredientHelper';
+import {
+  buildIngredientSearchTerm,
+  buildRecipeImageSearchQuery,
+  isNonIngredientMetadata,
+  normalizeIngredientKey,
+} from './utils/ingredientHelper';
 import {
   deleteIngredientIconFromCloud,
   fetchCloudStatus,
@@ -1121,15 +1126,18 @@ export function App() {
                     ing.quantity !== undefined ? Math.round(ing.quantity * (servings / base) * 100) / 100 : undefined;
                   const isEditing = editingIngId === ing.id;
                   const hasQty = scaled !== undefined || Boolean(ing.displayQuantity);
-                  const ingIconUrl = iconByIngKey.get(normalizeIngredientKey(ing.name));
+                  const isMetaLine = !hasQty && isNonIngredientMetadata(ing.name);
+                  const ingIconUrl = isMetaLine ? undefined : iconByIngKey.get(normalizeIngredientKey(ing.name));
                   return (
                     <li
                       key={ing.id}
                       onContextMenu={(e) => {
+                        if (isMetaLine) return;
                         e.preventDefault();
                         openIngredientIconSearch(ing.name);
                       }}
                       onTouchStart={() => {
+                        if (isMetaLine) return;
                         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                         longPressTimerRef.current = setTimeout(() => {
                           openIngredientIconSearch(ing.name);
@@ -1173,8 +1181,8 @@ export function App() {
                           {ing.isEnriched && '+ '}
                           {scaled !== undefined ? `${scaled} ${ing.unit ?? ''}` : ing.displayQuantity ?? ''}
                         </span>
-                        <span className="flex-1">{ing.name}</span>
-                        {!hasQty && !isEditing && (
+                        <span className={`flex-1 ${isMetaLine ? 'text-xs text-gray-500 italic' : ''}`}>{ing.name}</span>
+                        {!hasQty && !isEditing && !isMetaLine && (
                           <button
                             onClick={() => {
                               setEditingIngId(ing.id);
