@@ -163,41 +163,145 @@ app.get('/api/export/:format', async (c) => {
 
 app.get('/api/images/search', async (c) => {
   const q = c.req.query('q')?.trim() || '';
+  const limit = Math.min(15, Math.max(1, Number(c.req.query('limit')) || 3));
   if (!q) return c.json({ error: 'Suchbegriff fehlt', results: [] }, 400);
   try {
     const tokenRes = await fetch(`https://duckduckgo.com/?q=${encodeURIComponent(q)}&iax=images&ia=images`, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)' },
+      signal: AbortSignal.timeout(5000),
     });
     const html = await tokenRes.text();
     const vqdMatch = html.match(/vqd=["']?([^"'&]+)/i);
-    if (!vqdMatch) return c.json({ results: [] });
-
-    const imgRes = await fetch(
-      `https://duckduckgo.com/i.js?l=de-de&o=json&q=${encodeURIComponent(q)}&vqd=${encodeURIComponent(
-        vqdMatch[1]
-      )}&f=,,,&p=1`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)',
-          Referer: 'https://duckduckgo.com/',
-        },
+    if (vqdMatch) {
+      const imgRes = await fetch(
+        `https://duckduckgo.com/i.js?l=de-de&o=json&q=${encodeURIComponent(q)}&vqd=${encodeURIComponent(
+          vqdMatch[1]
+        )}&f=,,,&p=1`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)',
+            Referer: 'https://duckduckgo.com/',
+          },
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      if (imgRes.ok) {
+        const data = (await imgRes.json()) as {
+          results?: Array<{ title?: string; thumbnail?: string; image?: string; url?: string; source?: string }>;
+        };
+        const results = (data.results ?? []).slice(0, limit).map((r, idx) => ({
+          id: `ddg-${idx}`,
+          title: r.title || q,
+          thumbUrl: r.thumbnail || r.image || '',
+          fullUrl: r.image || r.thumbnail || '',
+          sourceName: r.source || 'Websuche',
+          sourceUrl: r.url,
+        }));
+        if (results.length > 0) return c.json({ results });
       }
-    );
-    if (!imgRes.ok) return c.json({ results: [] });
-    const data = (await imgRes.json()) as {
-      results?: Array<{ title?: string; thumbnail?: string; image?: string; url?: string; source?: string }>;
-    };
-    const results = (data.results ?? []).slice(0, 3).map((r, idx) => ({
-      id: `ddg-${idx}`,
-      title: r.title || q,
-      thumbUrl: r.thumbnail || r.image || '',
-      fullUrl: r.image || r.thumbnail || '',
-      sourceName: r.source || 'Websuche',
-      sourceUrl: r.url,
-    }));
-    return c.json({ results });
+    }
   } catch {
-    return c.json({ results: [] });
+    // Fallback to Openverse
+  }
+  try {
+    const ovRes = await fetch(
+      `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=${Math.max(5, limit)}`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (ovRes.ok) {
+      const data = (await ovRes.json()) as {
+        results?: Array<{ id: string; title?: string; thumbnail?: string; url: string; source?: string; foreign_landing_url?: string }>;
+      };
+      const results = (data.results ?? []).slice(0, limit).map((r) => ({
+        id: `ov-${r.id}`,
+        title: r.title || q,
+        thumbUrl: r.thumbnail || r.url,
+        fullUrl: r.url,
+        sourceName: r.source || 'Openverse',
+        sourceUrl: r.foreign_landing_url,
+      }));
+      return c.json({ results });
+    }
+  } catch {
+    // ignore
+  }
+  return c.json({ results: [] });
+});
+
+app.get('/api/ingredients/suggest', async (c) => {
+  const recipe = c.req.query('recipe')?.trim() || '';
+  const ingredient = c.req.query('ingredient')?.trim() || '';
+  if (!recipe || !ingredient) {
+    return c.json({ error: 'Rezept und Zutat erforderlich', suggestion: null, examples: [] }, 400);
+  }
+  try {
+    const q = `${recipe} ${ingredient} Rezept`;
+    const searchRes = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!searchRes.ok) return c.json({ suggestion: null, examples: [] });
+    const html = await searchRes.text();
+    const urlMatches = Array.from(html.matchAll(/uddg=([^"&]+)/g))
+      .map((m) => decodeURIComponent(m[1]))
+      .filter((u) => /^https?:\/\//i.test(u) && !u.includes('duckduckgo.com'))
+      .slice(0, 4);
+
+    const examples: Array<{ quantity: string; unit: string; line: string; source: string }> = [];
+    const ingLower = ingredient.toLowerCase().split(/\s+/)[0] || ingredient.toLowerCase();
+
+    await Promise.all(
+      urlMatches.map(async (targetUrl) => {
+        try {
+          const pageRes = await fetch(targetUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)' },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!pageRes.ok) return;
+          const pageHtml = await pageRes.text();
+          const ldMatches = Array.from(
+            pageHtml.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)
+          );
+          for (const m of ldMatches) {
+            try {
+              const parsed = JSON.parse(m[1]);
+              const items = Array.isArray(parsed) ? parsed : parsed['@graph'] ? parsed['@graph'] : [parsed];
+              for (const item of items) {
+                if (
+                  item &&
+                  (item['@type'] === 'Recipe' || (Array.isArray(item['@type']) && item['@type'].includes('Recipe')))
+                ) {
+                  const list: string[] = Array.isArray(item.recipeIngredient) ? item.recipeIngredient : [];
+                  for (const line of list) {
+                    if (typeof line === 'string' && line.toLowerCase().includes(ingLower)) {
+                      const qm = line
+                        .trim()
+                        .match(/^(\d+(?:[.,]\d+)?)\s*(dag|kg|ml|el|tl|stk|stück|prise|g|l)?\.?\s+/i);
+                      if (qm) {
+                        const host = new URL(targetUrl).hostname.replace(/^www\./, '');
+                        examples.push({
+                          quantity: qm[1].replace(',', '.'),
+                          unit: qm[2] || '',
+                          line: line.trim(),
+                          source: host,
+                        });
+                      }
+                    }
+                  }
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        } catch {
+          // ignore
+        }
+      })
+    );
+    return c.json({ suggestion: examples[0] ?? null, examples: examples.slice(0, 3) });
+  } catch {
+    return c.json({ suggestion: null, examples: [] });
   }
 });
 
