@@ -75,6 +75,8 @@ export function App() {
       return [];
     }
   });
+  const [sourceDropdownOpen, setSourceDropdownOpen] = useState(false);
+  const sourceDropdownRef = useRef<HTMLDivElement | null>(null);
   const [statusFilter, setStatusFilter] = useState<'published' | 'draft'>('published');
   const [shuffleSeed, setShuffleSeed] = useState<number>(() => Date.now());
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -165,6 +167,17 @@ export function App() {
       // ignore storage quota errors
     }
   }, [selectedSourceIds]);
+
+  useEffect(() => {
+    if (!sourceDropdownOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (sourceDropdownRef.current && !sourceDropdownRef.current.contains(e.target as Node)) {
+        setSourceDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [sourceDropdownOpen]);
 
   const sourceGroups = useMemo(() => collectSourceGroups(recipes, statusFilter), [recipes, statusFilter]);
 
@@ -740,8 +753,8 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Kategorien & Status */}
-                  <div className="flex gap-2 overflow-x-auto pb-1">
+                  {/* Kategorien, Quellen & Status */}
+                  <div className="flex flex-wrap items-center gap-2">
                     <select
                       value={selectedMainCat}
                       onChange={(e) => setSelectedMainCat(e.target.value)}
@@ -755,6 +768,77 @@ export function App() {
                         </option>
                       ))}
                     </select>
+
+                    {sourceGroups.length > 0 && (
+                      <div className="relative" ref={sourceDropdownRef}>
+                        <button
+                          type="button"
+                          onClick={() => setSourceDropdownOpen((v) => !v)}
+                          aria-expanded={sourceDropdownOpen}
+                          aria-haspopup="listbox"
+                          className={`px-3.5 py-2 rounded-xl text-sm font-medium border flex items-center gap-1.5 ${
+                            selectedSourceIds.length > 0
+                              ? 'bg-[#1F4235] border-[#1F4235] text-white'
+                              : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          <span>
+                            {selectedSourceIds.length === 0
+                              ? 'Quellen: Alle'
+                              : selectedSourceIds.length === 1
+                                ? `Quelle: ${sourceGroups.find((g) => g.id === selectedSourceIds[0])?.label ?? '1 gewählt'}`
+                                : `Quellen: ${selectedSourceIds.length} gewählt`}
+                          </span>
+                          <span className="text-xs opacity-80">▾</span>
+                        </button>
+
+                        {sourceDropdownOpen && (
+                          <div className="absolute left-0 mt-1.5 w-72 max-w-[85vw] bg-white rounded-xl border border-gray-200 shadow-lg z-30 p-2 space-y-1">
+                            <div className="flex items-center justify-between px-2 py-1 border-b border-gray-100">
+                              <label className="flex items-center gap-2 text-xs font-semibold text-gray-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedSourceIds.length === 0}
+                                  onChange={() => setSelectedSourceIds([])}
+                                  className="rounded border-gray-300 text-[#1F4235] focus:ring-[#2F5D50]"
+                                />
+                                Alle Quellen durchsuchen
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => setSourceDropdownOpen(false)}
+                                className="text-xs text-[#2F5D50] font-semibold px-1.5 py-0.5 rounded hover:bg-[#EEF3F0]"
+                              >
+                                Fertig
+                              </button>
+                            </div>
+                            <div className="max-h-60 overflow-y-auto space-y-0.5 pt-0.5">
+                              {sourceGroups.map((grp) => {
+                                const checked = selectedSourceIds.includes(grp.id);
+                                return (
+                                  <label
+                                    key={grp.id}
+                                    className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[#F7F8F6] cursor-pointer text-sm"
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => toggleSourceId(grp.id)}
+                                        className="rounded border-gray-300 text-[#1F4235] focus:ring-[#2F5D50]"
+                                      />
+                                      <span className="truncate text-gray-800">{grp.label}</span>
+                                    </span>
+                                    <span className="text-xs text-gray-500 shrink-0">{grp.count}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <button
                       onClick={() => setStatusFilter((s) => (s === 'published' ? 'draft' : 'published'))}
                       className={`px-3.5 py-2 rounded-xl text-sm font-medium border ${
@@ -766,41 +850,6 @@ export function App() {
                       {statusFilter === 'draft' ? 'Zeige: Entwürfe' : 'Zeige: Freigegeben'}
                     </button>
                   </div>
-
-                  {/* Quellen-Gruppen (Multi-Select) */}
-                  {sourceGroups.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-100">
-                      <span className="text-xs font-semibold text-gray-500 mr-1">Quellen:</span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedSourceIds([])}
-                        className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                          selectedSourceIds.length === 0
-                            ? 'bg-[#2F5D50] text-white border-[#2F5D50]'
-                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                        }`}
-                      >
-                        Alle
-                      </button>
-                      {sourceGroups.map((grp) => {
-                        const active = selectedSourceIds.includes(grp.id);
-                        return (
-                          <button
-                            key={grp.id}
-                            type="button"
-                            onClick={() => toggleSourceId(grp.id)}
-                            className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                              active
-                                ? 'bg-[#1F4235] text-white border-[#1F4235]'
-                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                            }`}
-                          >
-                            {grp.label} ({grp.count})
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
 
                 {/* Ergebnisliste */}

@@ -13,26 +13,37 @@ export function getRecipeSourceGroup(recipe: Recipe): { id: string; label: strin
   const url = recipe.source?.url?.toLowerCase() ?? '';
   const notes = recipe.notes?.toLowerCase() ?? '';
   const sourceName = recipe.source?.name?.trim() ?? '';
+  const lower = sourceName.toLowerCase();
 
-  if (url.includes('wdr.de') || notes.includes('wdr herbstküche')) {
+  if (url.includes('wdr.de') || notes.includes('wdr herbstküche') || lower.startsWith('wdr')) {
     return { id: 'src:wdr', label: 'WDR (Martina & Moritz)' };
   }
   if (
     url.includes('kinderessengesund.at') ||
     notes.includes('kinderessengesund.at') ||
     notes.includes('in die küche, fertig, los') ||
-    sourceName.toLowerCase().includes('in die küche, fertig, los')
+    lower.includes('in die küche, fertig, los')
   ) {
     return { id: 'src:kinderessengesund', label: 'In die Küche, fertig, los' };
   }
+  if (lower === 'tv' || lower === 'tv gusto') {
+    return { id: 'src:tv', label: 'TV / Sendungen' };
+  }
+  if (lower === 'kochbuch') {
+    return { id: 'src:kochbuch', label: 'Kochbuch' };
+  }
+  if (lower.startsWith('kochkurs')) {
+    return { id: 'src:kochkurs', label: 'Kochkurs' };
+  }
+  if (
+    recipe.source?.type === 'website' ||
+    lower === 'internet' ||
+    Boolean(url) ||
+    /\.[a-z]{2,3}$/i.test(lower)
+  ) {
+    return { id: 'src:web', label: 'Internet / Webseiten' };
+  }
   if (sourceName) {
-    const lower = sourceName.toLowerCase();
-    if (lower === 'tv' || lower === 'tv gusto') {
-      return { id: 'src:tv', label: 'TV / Sendungen' };
-    }
-    if (lower === 'kochbuch') {
-      return { id: 'src:kochbuch', label: 'Kochbuch' };
-    }
     return { id: `src:${lower}`, label: sourceName };
   }
   if (recipe.externalId && recipe.externalId <= 818) {
