@@ -1,0 +1,1192 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Camera,
+  ChefHat,
+  Download,
+  FileSpreadsheet,
+  Globe,
+  Minus,
+  Pencil,
+  Plus,
+  Printer,
+  Search,
+  Shuffle,
+  Star,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { ALL_CATEGORIES, MAIN_CATEGORIES, type Recipe } from '@rezepte/shared';
+import { offlineDb, type IngredientIcon, type LocalPhoto } from './db/offlineDb';
+import { searchRecipes } from './utils/search';
+import { optimizeImageFile, optimizeSquareIcon } from './utils/imageOptimizer';
+import { fetchImageAsBlob, searchWebImagesForDish, type WebImageCandidate } from './utils/imageSearch';
+import { buildIngredientSearchTerm, buildRecipeImageSearchQuery, normalizeIngredientKey } from './utils/ingredientHelper';
+import { CookMode } from './components/CookMode';
+import { BatchImageImporter } from './components/BatchImageImporter';
+import { BatchIngredientIconImporter } from './components/BatchIngredientIconImporter';
+import { ImportWizard } from './components/ImportWizard';
+import { RecipeEditor } from './components/RecipeEditor';
+import { TimerBar } from './components/TimerBar';
+
+type Tab = 'recipes' | 'import' | 'export';
+
+export function App() {
+  const [tab, setTab] = useState<Tab>('recipes');
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [photos, setPhotos] = useState<LocalPhoto[]>([]);
+  const [ingredientIcons, setIngredientIcons] = useState<IngredientIcon[]>([]);
+  const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null);
+  const [editingMode, setEditingMode] = useState<'edit' | 'new' | null>(null);
+  const [cookModeOpen, setCookModeOpen] = useState(false);
+  const [servings, setServings] = useState<number>(4);
+  const [editingIngId, setEditingIngId] = useState<string | null>(null);
+  const [editQtyInput, setEditQtyInput] = useState('');
+  const [editUnitInput, setEditUnitInput] = useState('g');
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestInfo, setSuggestInfo] = useState<string | null>(null);
+  const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [ingredientInput, setIngredientInput] = useState('');
+  const [ingredientChips, setIngredientChips] = useState<string[]>([]);
+  const [selectedMainCat, setSelectedMainCat] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<'published' | 'draft'>('published');
+  const [shuffleSeed, setShuffleSeed] = useState<number>(() => Date.now());
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  const [webImgOpen, setWebImgOpen] = useState(false);
+  const [webImgTarget, setWebImgTarget] = useState<
+    { kind: 'recipe'; recipeId: string } | { kind: 'ingredient'; key: string; label: string } | null
+  >(null);
+  const [webImgQuery, setWebImgQuery] = useState('');
+  const [webImgResults, setWebImgResults] = useState<WebImageCandidate[]>([]);
+  const [webImgLoading, setWebImgLoading] = useState(false);
+  const [webImgSavingId, setWebImgSavingId] = useState<string | null>(null);
+  const [webImgError, setWebImgError] = useState<string | null>(null);
+  const [webImgProgress, setWebImgProgress] = useState<{ label: string; pct: number; seconds: number } | null>(null);
+  const webImgAbortRef = useRef<AbortController | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const loadData = async () => {
+    const [allRecipes, allPhotos, allIcons] = await Promise.all([
+      offlineDb.recipes.toArray(),
+      offlineDb.photos.toArray(),
+      offlineDb.ingredientIcons.toArray(),
+    ]);
+    setRecipes(allRecipes);
+    setPhotos(allPhotos);
+    setIngredientIcons(allIcons);
+  };
+
+  useEffect(() => {
+    loadData();
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const photoByRecipeId = useMemo(() => {
+    const map = new Map<string, LocalPhoto>();
+    for (const p of photos) {
+      if (!map.has(p.recipeId)) map.set(p.recipeId, p);
+    }
+    return map;
+  }, [photos]);
+
+  const iconByIngKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ic of ingredientIcons) {
+      map.set(ic.key, ic.dataUrl);
+    }
+    return map;
+  }, [ingredientIcons]);
+
+  const hasActiveSearch =
+    query.trim().length > 0 || ingredientChips.length > 0 || Boolean(selectedMainCat) || statusFilter !== 'published';
+
+  // Wechsle die Vorschläge alle 15 Sekunden automatisch, solange keine Suchkriterien aktiv sind
+  useEffect(() => {
+    if (hasActiveSearch || tab !== 'recipes' || selectedRecipe || editingMode || webImgOpen) return;
+    const id = setInterval(() => {
+      setShuffleSeed((s) => s + 1);
+    }, 15000);
+    return () => clearInterval(id);
+  }, [hasActiveSearch, tab, selectedRecipe, editingMode, webImgOpen]);
+
+  const hits = useMemo(() => {
+    const rawHits = searchRecipes(recipes, query, ingredientChips, {
+      status: statusFilter,
+    });
+    const filtered = !selectedMainCat
+      ? rawHits
+      : rawHits.filter((h) => {
+          const validSubIds = new Set(
+            ALL_CATEGORIES.filter((c) => c.parentId === selectedMainCat).map((c) => c.id)
+          );
+          return validSubIds.has(h.recipe.categoryId);
+        });
+
+    if (hasActiveSearch) return filtered;
+
+    // Deterministisch-zufällige Mischung pro shuffleSeed für immer neue Koch-Ideen
+    const copy = [...filtered];
+    let seed = shuffleSeed;
+    for (let i = copy.length - 1; i > 0; i--) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  }, [recipes, query, ingredientChips, statusFilter, selectedMainCat, hasActiveSearch, shuffleSeed]);
+
+  const openRecipe = (r: Recipe) => {
+    setSelectedRecipe(r);
+    setServings(r.servings ?? 4);
+    setEditingIngId(null);
+    setSuggestInfo(null);
+  };
+
+  const fetchIngredientSuggestion = async (recipeTitle: string, ingredientName: string) => {
+    setSuggestLoading(true);
+    setSuggestInfo(null);
+    try {
+      const res = await fetch(
+        `/api/ingredients/suggest?recipe=${encodeURIComponent(recipeTitle)}&ingredient=${encodeURIComponent(
+          ingredientName
+        )}`,
+        { signal: AbortSignal.timeout(10000) }
+      );
+      if (!res.ok) throw new Error('Web-Abfrage fehlgeschlagen');
+      const data = (await res.json()) as {
+        suggestion: { quantity: string; unit: string; line: string; source: string } | null;
+        examples: Array<{ quantity: string; unit: string; line: string; source: string }>;
+      };
+      if (data.suggestion) {
+        setEditQtyInput(data.suggestion.quantity);
+        if (data.suggestion.unit) setEditUnitInput(data.suggestion.unit);
+        setSuggestInfo(`Vorschlag laut ${data.suggestion.source}: „${data.suggestion.line}“`);
+      } else {
+        setSuggestInfo('Keine eindeutige Menge in Web-Rezepten gefunden.');
+      }
+    } catch {
+      setSuggestInfo('Web-Vorschlag aktuell nicht erreichbar.');
+    } finally {
+      setSuggestLoading(false);
+    }
+  };
+
+  const parseAndApplyPastedQuantity = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    // Match ranges like "2-4 EL", "1 bis 4 Esslöffeln", or single "30 g"
+    const rangeMatch = clean.match(
+      /(\d+(?:[.,]\d+)?)\s*(?:-|–|bis)\s*(\d+(?:[.,]\d+)?)\s*(dag|kg|ml|el|esslöffel(?:n)?|tl|teelöffel(?:n)?|stk|stück|prise(?:n)?|g|l)\b/i
+    );
+    const singleMatch = clean.match(
+      /(\d+(?:[.,]\d+)?)\s*(dag|kg|ml|el|esslöffel(?:n)?|tl|teelöffel(?:n)?|stk|stück|prise(?:n)?|g|l)\b/i
+    );
+    const mapUnit = (u: string): string => {
+      const low = u.toLowerCase();
+      if (low.startsWith('esslöffel') || low === 'el') return 'EL';
+      if (low.startsWith('teelöffel') || low === 'tl') return 'TL';
+      if (low.startsWith('stück') || low === 'stk') return 'Stück';
+      if (low.startsWith('prise')) return 'Prise';
+      return low;
+    };
+
+    if (rangeMatch) {
+      const a = Number(rangeMatch[1].replace(',', '.'));
+      const b = Number(rangeMatch[2].replace(',', '.'));
+      const avg = Math.round(((a + b) / 2) * 10) / 10;
+      setEditQtyInput(String(avg));
+      setEditUnitInput(mapUnit(rangeMatch[3]));
+      setSuggestInfo(`Aus Text erkannt: ${avg} ${mapUnit(rangeMatch[3])} (Mittelwert aus „${rangeMatch[0]}“)`);
+    } else if (singleMatch) {
+      setEditQtyInput(singleMatch[1].replace(',', '.'));
+      setEditUnitInput(mapUnit(singleMatch[2]));
+      setSuggestInfo(`Aus Text erkannt: ${singleMatch[1]} ${mapUnit(singleMatch[2])}`);
+    } else {
+      setSuggestInfo('Keine Menge/Einheit im eingefügten Text erkannt.');
+    }
+  };
+
+  const pasteFromClipboardForIngredient = async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      parseAndApplyPastedQuantity(txt);
+    } catch {
+      setSuggestInfo('Bitte kopierten Text direkt in das Mengenfeld einfügen.');
+    }
+  };
+
+  const saveEnrichedIngredient = async (recipe: Recipe, ingId: string) => {
+    const raw = editQtyInput.trim();
+    if (!raw) {
+      setSuggestInfo('Bitte eine Menge eingeben (z. B. 20 oder 1-4).');
+      return;
+    }
+    const unit = editUnitInput.trim();
+    let qty: number | undefined;
+    const numCandidate = Number(raw.replace(',', '.'));
+    if (Number.isFinite(numCandidate) && numCandidate > 0) {
+      qty = numCandidate;
+    } else {
+      const frac = raw.match(/^(\d+)\s*\/\s*(\d+)$/);
+      if (frac && Number(frac[2]) !== 0) {
+        qty = Math.round((Number(frac[1]) / Number(frac[2])) * 1000) / 1000;
+      }
+    }
+    const updatedIngredients = recipe.ingredients.map((ing) =>
+      ing.id === ingId
+        ? {
+            ...ing,
+            quantity: qty,
+            unit: unit || undefined,
+            displayQuantity: `${raw}${unit ? ` ${unit}` : ''}`,
+            isEnriched: true,
+          }
+        : ing
+    );
+    const updated: Recipe = { ...recipe, ingredients: updatedIngredients, updatedAt: new Date().toISOString() };
+    await offlineDb.recipes.put(updated);
+    setSelectedRecipe(updated);
+    setEditingIngId(null);
+    setSuggestInfo(null);
+    await loadData();
+  };
+
+  const revertEnrichedIngredient = async (recipe: Recipe, ingId: string) => {
+    const updatedIngredients = recipe.ingredients.map((ing) =>
+      ing.id === ingId
+        ? { ...ing, quantity: undefined, unit: undefined, displayQuantity: undefined, isEnriched: false }
+        : ing
+    );
+    const updated: Recipe = { ...recipe, ingredients: updatedIngredients, updatedAt: new Date().toISOString() };
+    await offlineDb.recipes.put(updated);
+    setSelectedRecipe(updated);
+    await loadData();
+  };
+
+  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>, recipeId: string) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(file);
+    const photo: LocalPhoto = {
+      id: crypto.randomUUID(),
+      recipeId,
+      thumbDataUrl,
+      detailDataUrl,
+      sourceOrigin: 'camera',
+      createdAt: new Date().toISOString(),
+      synced: false,
+    };
+    await offlineDb.photos.put(photo);
+    await loadData();
+  };
+
+  const startProgressTicker = (initialLabel: string, initialPct: number) => {
+    const start = Date.now();
+    setWebImgProgress({ label: initialLabel, pct: initialPct, seconds: 0 });
+    return setInterval(() => {
+      const elapsed = Math.floor((Date.now() - start) / 1000);
+      setWebImgProgress((prev) =>
+        prev ? { ...prev, seconds: elapsed, pct: Math.min(92, Math.max(prev.pct, prev.pct + 2)) } : null
+      );
+    }, 500);
+  };
+
+  const cancelWebImageOp = () => {
+    webImgAbortRef.current?.abort();
+    webImgAbortRef.current = null;
+    setWebImgLoading(false);
+    setWebImgSavingId(null);
+    setWebImgProgress(null);
+  };
+
+  const executeWebImageSearch = async (searchTerm: string) => {
+    webImgAbortRef.current?.abort();
+    const controller = new AbortController();
+    webImgAbortRef.current = controller;
+    setWebImgResults([]);
+    setWebImgError(null);
+    setWebImgLoading(true);
+    const ticker = startProgressTicker('Suche nach den 3 besten Bildern…', 20);
+    try {
+      const results = await searchWebImagesForDish(searchTerm, {
+        signal: controller.signal,
+        onStage: (label, pct) => setWebImgProgress((p) => ({ label, pct, seconds: p?.seconds ?? 0 })),
+      });
+      setWebImgResults(results);
+      if (results.length === 0) {
+        setWebImgError('Keine passenden Bilder gefunden. Passe den Suchbegriff oben an.');
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        setWebImgError((err as Error).message);
+      }
+    } finally {
+      clearInterval(ticker);
+      setWebImgLoading(false);
+      setWebImgProgress(null);
+    }
+  };
+
+  const openWebImageSearch = async (recipe: Recipe) => {
+    const query = buildRecipeImageSearchQuery(recipe);
+    setWebImgTarget({ kind: 'recipe', recipeId: recipe.id });
+    setWebImgOpen(true);
+    setWebImgQuery(query);
+    await executeWebImageSearch(query);
+  };
+
+  const openIngredientIconSearch = async (ingName: string) => {
+    if (!navigator.onLine) return;
+    const key = normalizeIngredientKey(ingName);
+    const term = buildIngredientSearchTerm(key);
+    setWebImgTarget({ kind: 'ingredient', key, label: ingName });
+    setWebImgOpen(true);
+    setWebImgQuery(term);
+    await executeWebImageSearch(term);
+  };
+
+  const runWebImageSearch = async () => {
+    await executeWebImageSearch(webImgQuery);
+  };
+
+  const selectWebImage = async (candidate: WebImageCandidate) => {
+    if (!webImgTarget) return;
+    webImgAbortRef.current?.abort();
+    const controller = new AbortController();
+    webImgAbortRef.current = controller;
+    setWebImgSavingId(candidate.id);
+    setWebImgError(null);
+    const ticker = startProgressTicker('Lade Bild herunter…', 25);
+    try {
+      let blob: Blob;
+      try {
+        blob = await fetchImageAsBlob(candidate.fullUrl || candidate.thumbUrl, controller.signal);
+      } catch (primaryErr) {
+        if (candidate.thumbUrl && candidate.thumbUrl !== candidate.fullUrl && (primaryErr as Error).name !== 'AbortError') {
+          blob = await fetchImageAsBlob(candidate.thumbUrl, controller.signal);
+        } else {
+          throw primaryErr;
+        }
+      }
+      setWebImgProgress((p) => ({ label: 'Verkleinere Bild & entferne Metadaten…', pct: 75, seconds: p?.seconds ?? 0 }));
+      if (webImgTarget.kind === 'ingredient') {
+        const dataUrl = await optimizeSquareIcon(blob, 128);
+        setWebImgProgress((p) => ({ label: 'Speichere Zutaten-Bildchen…', pct: 95, seconds: p?.seconds ?? 0 }));
+        await offlineDb.ingredientIcons.put({
+          key: webImgTarget.key,
+          label: webImgTarget.label,
+          dataUrl,
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(blob);
+        setWebImgProgress((p) => ({ label: 'Speichere lokal…', pct: 95, seconds: p?.seconds ?? 0 }));
+        const photo: LocalPhoto = {
+          id: crypto.randomUUID(),
+          recipeId: webImgTarget.recipeId,
+          thumbDataUrl,
+          detailDataUrl,
+          sourceOrigin: 'web',
+          createdAt: new Date().toISOString(),
+          synced: false,
+        };
+        await offlineDb.photos.put(photo);
+      }
+      await loadData();
+      setWebImgOpen(false);
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        setWebImgError(`Bild konnte nicht gespeichert werden: ${(err as Error).message}`);
+      }
+    } finally {
+      clearInterval(ticker);
+      setWebImgSavingId(null);
+      setWebImgProgress(null);
+    }
+  };
+
+  const downloadJsonExport = () => {
+    const bundle = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      appName: 'Rezeptbuch',
+      categories: ALL_CATEGORIES,
+      recipes,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rezeptbuch-vollstaendig-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const addIngredientChip = () => {
+    const trimmed = ingredientInput.trim();
+    if (!trimmed) return;
+    if (!ingredientChips.includes(trimmed)) {
+      setIngredientChips([...ingredientChips, trimmed]);
+    }
+    setIngredientInput('');
+  };
+
+  return (
+    <div className="min-h-screen pb-28">
+      {/* Kopfzeile */}
+      <header className="sticky top-0 z-20 bg-[#1F4235] text-white px-4 py-3 shadow-sm no-print">
+        <div className="max-w-4xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <BookOpen className="w-6 h-6 text-[#A7C4B5]" />
+            <div>
+              <h1 className="font-bold text-lg leading-tight">Rezeptbuch</h1>
+              <p className="text-xs text-[#A7C4B5]">
+                {recipes.filter((r) => r.status === 'published').length} Rezepte •{' '}
+                {recipes.filter((r) => r.status === 'draft').length} Entwürfe
+              </p>
+            </div>
+          </div>
+          {!isOnline && (
+            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 text-xs font-medium">
+              <WifiOff className="w-3.5 h-3.5" /> Offline
+            </span>
+          )}
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
+        {tab === 'import' && (
+          <div className="space-y-5">
+            <ImportWizard
+              existingRecipes={recipes}
+              onImportDone={() => {
+                loadData();
+                setTab('recipes');
+              }}
+            />
+            {recipes.length > 0 && (
+              <>
+                <BatchImageImporter
+                  recipes={recipes}
+                  existingPhotoRecipeIds={new Set(photos.map((p) => p.recipeId))}
+                  onBatchProgress={loadData}
+                />
+                <BatchIngredientIconImporter
+                  recipes={recipes}
+                  existingIconKeys={new Set(ingredientIcons.map((i) => i.key))}
+                  onProgress={loadData}
+                />
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === 'export' && (
+          <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
+            <h2 className="text-lg font-bold">Export & Datensicherung</h2>
+            <p className="text-sm text-gray-600">
+              Alle Rezepte bleiben jederzeit vollständig in offenen Formaten exportierbar (Round-Trip-Garantie).
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                onClick={downloadJsonExport}
+                className="flex items-center gap-2 px-4 py-3 rounded-xl bg-[#1F4235] text-white font-semibold text-sm"
+              >
+                <Download className="w-4 h-4" /> Vollständiges JSON (Version 1)
+              </button>
+              <button
+                onClick={() => window.print()}
+                className="flex items-center gap-2 px-4 py-3 rounded-xl border border-gray-300 font-semibold text-sm"
+              >
+                <Printer className="w-4 h-4" /> Drucken / PDF
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'recipes' && editingMode && (
+          <RecipeEditor
+            recipe={editingMode === 'edit' && selectedRecipe ? selectedRecipe : undefined}
+            onSave={async (saved) => {
+              await offlineDb.recipes.put(saved);
+              await loadData();
+              setSelectedRecipe(saved);
+              setServings(saved.servings ?? 4);
+              setEditingMode(null);
+            }}
+            onCancel={() => setEditingMode(null)}
+          />
+        )}
+
+        {tab === 'recipes' && !selectedRecipe && !editingMode && (
+          <div className="space-y-4">
+            {recipes.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-[#DCE4DF] p-6 text-center space-y-3">
+                <p className="font-semibold text-base">
+                  Noch keine Rezepte – importiere deine RezeptFormular.xlsx, um zu starten.
+                </p>
+                <button
+                  onClick={() => setTab('import')}
+                  className="px-5 py-3 rounded-xl bg-[#1F4235] text-white font-bold text-sm"
+                >
+                  Zum Import-Assistenten
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Such- und Filterleiste */}
+                <div className="bg-white rounded-2xl border border-[#DCE4DF] p-4 space-y-3 shadow-sm">
+                  <div className="relative">
+                    <Search className="w-5 h-5 text-gray-400 absolute left-3.5 top-3" />
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Suche (z. B. Germ, Kase, Baguette…)"
+                      className="w-full pl-11 pr-4 py-2.5 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-[#2F5D50]"
+                    />
+                  </div>
+
+                  {/* Zutatensuche */}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={ingredientInput}
+                      onChange={(e) => setIngredientInput(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && addIngredientChip()}
+                      placeholder="Was hast du da? (Zutat hinzufügen)"
+                      className="flex-1 px-3.5 py-2 rounded-xl border border-gray-300 text-sm"
+                    />
+                    <button
+                      onClick={addIngredientChip}
+                      className="px-4 py-2 rounded-xl bg-[#EEF3F0] text-[#1F4235] font-semibold text-sm"
+                    >
+                      + Zutat
+                    </button>
+                  </div>
+
+                  {ingredientChips.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {ingredientChips.map((chip) => (
+                        <button
+                          key={chip}
+                          onClick={() => setIngredientChips(ingredientChips.filter((c) => c !== chip))}
+                          className="px-3 py-1 rounded-full bg-[#1F4235] text-white text-xs font-medium"
+                        >
+                          {chip} ✕
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Kategorien & Status */}
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    <select
+                      value={selectedMainCat}
+                      onChange={(e) => setSelectedMainCat(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-gray-300 text-sm bg-white"
+                      aria-label="Hauptkategorie filtern"
+                    >
+                      <option value="">Alle Hauptgruppen</option>
+                      {MAIN_CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => setStatusFilter((s) => (s === 'published' ? 'draft' : 'published'))}
+                      className={`px-3.5 py-2 rounded-xl text-sm font-medium border ${
+                        statusFilter === 'draft'
+                          ? 'bg-amber-100 border-amber-400 text-amber-900'
+                          : 'bg-white border-gray-300 text-gray-700'
+                      }`}
+                    >
+                      {statusFilter === 'draft' ? 'Zeige: Entwürfe' : 'Zeige: Freigegeben'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Ergebnisliste */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <span className="text-xs text-gray-500">
+                    {hits.length} Treffer {!hasActiveSearch ? '• zufällige Ideen (wechselt alle 15s)' : ''}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {!hasActiveSearch && (
+                      <button
+                        onClick={() => setShuffleSeed((s) => s + 1)}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EEF3F0] text-[#1F4235] text-xs font-semibold min-h-0"
+                        title="Sofort neue Rezeptideen anzeigen"
+                      >
+                        <Shuffle className="w-3.5 h-3.5" /> Neue Ideen
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setEditingMode('new')}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-bold min-h-0"
+                    >
+                      <Plus className="w-4 h-4" /> Neues Rezept
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {hits.slice(0, 60).map(({ recipe, missingIngredients }) => {
+                    const photo = photoByRecipeId.get(recipe.id);
+                    const catName = ALL_CATEGORIES.find((c) => c.id === recipe.categoryId)?.name ?? '';
+                    return (
+                      <button
+                        key={recipe.id}
+                        onClick={() => openRecipe(recipe)}
+                        className="text-left bg-white rounded-2xl border border-[#DCE4DF] p-3.5 flex gap-3.5 hover:border-[#2F5D50] transition shadow-xs"
+                      >
+                        <div className="relative w-20 h-20 rounded-xl bg-[#EEF3F0] shrink-0 overflow-hidden flex items-center justify-center text-[#2F5D50]">
+                          {photo ? (
+                            <>
+                              <img src={photo.thumbDataUrl} alt={recipe.title} className="w-full h-full object-cover" />
+                              {photo.sourceOrigin === 'web' && (
+                                <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-bold tracking-wide uppercase">
+                                  Beispiel
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <ChefHat className="w-7 h-7 opacity-60" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#2F5D50]">
+                              {catName}
+                            </span>
+                            {recipe.status === 'draft' && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">
+                                Entwurf
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="font-bold text-[#1A241E] line-clamp-2 leading-snug mt-0.5">
+                            {recipe.title}
+                          </h3>
+                          <div className="flex items-center gap-3 mt-1.5 text-xs text-gray-500">
+                            {recipe.rating && (
+                              <span className="flex items-center gap-0.5 text-amber-600 font-semibold">
+                                <Star className="w-3.5 h-3.5 fill-amber-500" /> {recipe.rating}
+                              </span>
+                            )}
+                            <span>{recipe.ingredients.length} Zutaten</span>
+                          </div>
+                          {missingIngredients.length > 0 && (
+                            <p className="text-xs text-amber-700 mt-1">
+                              Fehlt: {missingIngredients.join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Rezept-Detailansicht */}
+        {tab === 'recipes' && selectedRecipe && !editingMode && (
+          <article className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+              <button
+                onClick={() => setSelectedRecipe(null)}
+                className="px-3.5 py-2 rounded-xl border border-gray-300 text-sm font-medium"
+              >
+                ← Zurück zur Liste
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setEditingMode('edit')}
+                  className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-gray-300 text-sm font-semibold"
+                >
+                  <Pencil className="w-4 h-4" /> Bearbeiten
+                </button>
+                <button
+                  onClick={() => setCookModeOpen(true)}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1F4235] text-white font-bold text-sm shadow"
+                >
+                  <ChefHat className="w-4 h-4" /> Kochmodus starten
+                </button>
+              </div>
+            </div>
+
+            {/* Titel & Foto */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#2F5D50] font-semibold">
+                <span>{ALL_CATEGORIES.find((c) => c.id === selectedRecipe.categoryId)?.name}</span>
+                {selectedRecipe.externalId && <span>• #{selectedRecipe.externalId}</span>}
+                {selectedRecipe.source?.url && (
+                  <a
+                    href={selectedRecipe.source.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline text-gray-600"
+                  >
+                    Quelle: {selectedRecipe.source.name}
+                  </a>
+                )}
+              </div>
+              <h2 className="text-2xl font-bold text-[#1A241E]">{selectedRecipe.title}</h2>
+
+              {/* Foto oder Kamera-Aufnahme */}
+              <div className="relative rounded-2xl overflow-hidden bg-[#EEF3F0] border border-[#DCE4DF]">
+                {photoByRecipeId.get(selectedRecipe.id) ? (
+                  <>
+                    <img
+                      src={photoByRecipeId.get(selectedRecipe.id)!.detailDataUrl}
+                      alt={selectedRecipe.title}
+                      className="w-full max-h-72 object-cover"
+                    />
+                    {photoByRecipeId.get(selectedRecipe.id)!.sourceOrigin === 'web' && (
+                      <span className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 text-white text-xs font-bold tracking-wide uppercase shadow">
+                        Beispiel
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <div className="pt-8 pb-16 flex flex-col items-center justify-center text-gray-500 text-sm">
+                    <ChefHat className="w-10 h-10 mb-2 opacity-40" />
+                    <span>Noch kein Foto vorhanden</span>
+                  </div>
+                )}
+                <div className="no-print absolute bottom-3 right-3 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => openWebImageSearch(selectedRecipe)}
+                    disabled={!isOnline}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow disabled:opacity-50"
+                  >
+                    <Globe className="w-4 h-4" /> Bild im Netz suchen
+                  </button>
+                  <label className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow cursor-pointer">
+                    <Camera className="w-4 h-4" /> Foto aufnehmen
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => handlePhotoCapture(e, selectedRecipe.id)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Portionsskalierung (FR-104 & URS 10.1 Ehrliche Anzeige) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-xl bg-[#F7F8F6] border border-gray-200">
+              <div>
+                <span className="font-semibold text-sm">
+                  Portionen {selectedRecipe.yieldText ? `(${selectedRecipe.yieldText})` : ''}
+                </span>
+                {selectedRecipe.servings ? (
+                  <span className="ml-2 text-xs text-gray-500">(Basis: {selectedRecipe.servings})</span>
+                ) : (
+                  <span className="ml-2 text-xs text-gray-500">nicht angegeben</span>
+                )}
+              </div>
+              {selectedRecipe.servings ? (
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => setServings((s) => Math.max(1, s - 1))}
+                    className="p-2 rounded-lg bg-white border border-gray-300"
+                    aria-label="Portion verringern"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <span className="font-bold text-lg w-8 text-center">{servings}</span>
+                  <button
+                    onClick={() => setServings((s) => Math.min(100, s + 1))}
+                    className="p-2 rounded-lg bg-white border border-gray-300"
+                    aria-label="Portion erhöhen"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setEditingMode('edit')}
+                  className="no-print text-xs font-semibold text-[#1F4235] bg-white border border-gray-300 rounded-lg px-3 py-1.5 min-h-0"
+                >
+                  Basis festlegen
+                </button>
+              )}
+            </div>
+
+            {/* Zutaten */}
+            <section className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-lg font-bold">Zutaten</h3>
+                {selectedRecipe.ingredients.some((i) => i.isEnriched) && (
+                  <span className="text-xs text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg font-medium">
+                    + Blau = nachträglich ergänzt (Original unverändert)
+                  </span>
+                )}
+              </div>
+              <ul className="divide-y divide-gray-100">
+                {selectedRecipe.ingredients.map((ing) => {
+                  const base = selectedRecipe.servings || 4;
+                  const scaled =
+                    ing.quantity !== undefined ? Math.round(ing.quantity * (servings / base) * 100) / 100 : undefined;
+                  const isEditing = editingIngId === ing.id;
+                  const hasQty = scaled !== undefined || Boolean(ing.displayQuantity);
+                  const ingIconUrl = iconByIngKey.get(normalizeIngredientKey(ing.name));
+                  return (
+                    <li
+                      key={ing.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openIngredientIconSearch(ing.name);
+                      }}
+                      onTouchStart={() => {
+                        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                        longPressTimerRef.current = setTimeout(() => {
+                          openIngredientIconSearch(ing.name);
+                        }, 550);
+                      }}
+                      onTouchEnd={() => {
+                        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                      }}
+                      onTouchMove={() => {
+                        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                      }}
+                      className="py-2 flex flex-col gap-2 text-sm sm:text-base select-none sm:select-text"
+                      title="Rechtsklick oder lange antippen, um ein anderes Bildchen zu wählen"
+                    >
+                      <div className="flex items-center gap-3">
+                        {ingIconUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setZoomedIngKey((prev) => (prev === ing.id ? null : ing.id))}
+                            className="relative shrink-0 min-h-0 p-0 rounded-full focus:outline-none"
+                            title="Bild vergrößern"
+                          >
+                            <img
+                              src={ingIconUrl}
+                              alt={ing.name}
+                              className={`w-10 h-10 rounded-full object-cover border border-gray-200 bg-[#EEF3F0] transition-transform duration-150 hover:scale-[2.4] hover:z-30 hover:shadow-xl relative ${
+                                zoomedIngKey === ing.id ? 'scale-[2.6] z-30 shadow-xl ring-2 ring-[#1F4235]' : ''
+                              }`}
+                            />
+                          </button>
+                        ) : (
+                          selectedRecipe.ingredients.some((i) => iconByIngKey.has(normalizeIngredientKey(i.name))) && (
+                            <span className="w-10 h-10 shrink-0" aria-hidden="true" />
+                          )
+                        )}
+                        <span
+                          className={`font-semibold min-w-[85px] ${
+                            ing.isEnriched ? 'text-blue-700' : 'text-[#1F4235]'
+                          }`}
+                        >
+                          {ing.isEnriched && '+ '}
+                          {scaled !== undefined ? `${scaled} ${ing.unit ?? ''}` : ing.displayQuantity ?? ''}
+                        </span>
+                        <span className="flex-1">{ing.name}</span>
+                        {!hasQty && !isEditing && (
+                          <button
+                            onClick={() => {
+                              setEditingIngId(ing.id);
+                              setEditQtyInput('');
+                              setEditUnitInput('g');
+                              setSuggestInfo(null);
+                            }}
+                            className="no-print text-xs text-blue-700 hover:underline px-2 py-1 min-h-0"
+                          >
+                            + Menge
+                          </button>
+                        )}
+                        {ing.isEnriched && !isEditing && (
+                          <button
+                            onClick={() => revertEnrichedIngredient(selectedRecipe, ing.id)}
+                            className="no-print text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-2.5 py-1 font-medium min-h-0 shrink-0"
+                            title="Ergänzte Menge löschen"
+                          >
+                            ✕ Löschen
+                          </button>
+                        )}
+                      </div>
+                      {isEditing && (
+                        <div className="no-print space-y-1.5 pl-0 sm:pl-[95px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={editQtyInput}
+                              onChange={(e) => setEditQtyInput(e.target.value)}
+                              placeholder="Menge (z. B. 20)"
+                              className="w-28 px-2.5 py-1.5 rounded-lg border border-blue-300 text-sm min-h-0"
+                            />
+                            <select
+                              value={editUnitInput}
+                              onChange={(e) => setEditUnitInput(e.target.value)}
+                              className="px-2.5 py-1.5 rounded-lg border border-blue-300 text-sm bg-white min-h-0"
+                            >
+                              <option value="g">g</option>
+                              <option value="dag">dag</option>
+                              <option value="ml">ml</option>
+                              <option value="EL">EL</option>
+                              <option value="TL">TL</option>
+                              <option value="Stück">Stück</option>
+                              <option value="Prise">Prise</option>
+                              <option value="">(ohne)</option>
+                            </select>
+                            <button
+                              onClick={() => fetchIngredientSuggestion(selectedRecipe.title, ing.name)}
+                              disabled={suggestLoading || !isOnline}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#EEF3F0] text-[#1F4235] border border-[#C8D7CE] text-xs font-semibold min-h-0 disabled:opacity-50"
+                            >
+                              {suggestLoading ? 'Suche…' : '🌐 Web-Vorschlag'}
+                            </button>
+                            <a
+                              href={`https://www.google.com/search?q=${encodeURIComponent(
+                                `${selectedRecipe.title} ${ing.name} Menge`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2 py-1.5 text-xs text-blue-700 hover:underline min-h-0"
+                            >
+                              Google ↗
+                            </a>
+                            <button
+                              onClick={pasteFromClipboardForIngredient}
+                              className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 text-xs font-semibold min-h-0"
+                              title="Kopierten Google-AI-Text automatisch erkennen"
+                            >
+                              📋 Einfügen
+                            </button>
+                            <button
+                              onClick={() => saveEnrichedIngredient(selectedRecipe, ing.id)}
+                              className="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold min-h-0"
+                            >
+                              Speichern
+                            </button>
+                            <button
+                              onClick={() => {
+                                setEditingIngId(null);
+                                setSuggestInfo(null);
+                              }}
+                              className="px-2 py-1.5 text-xs text-gray-500 min-h-0"
+                            >
+                              Abbrechen
+                            </button>
+                          </div>
+                          {suggestInfo && (
+                            <p className="text-xs text-blue-800 bg-blue-50 px-2.5 py-1 rounded-lg">{suggestInfo}</p>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+
+            {/* Zubereitung */}
+            <section className="space-y-3">
+              <h3 className="text-lg font-bold">Zubereitung</h3>
+              <ol className="space-y-3">
+                {selectedRecipe.steps.map((step, idx) => (
+                  <li key={step.id} className="p-3.5 rounded-xl bg-[#F7F8F6] text-sm sm:text-base leading-relaxed">
+                    <span className="font-bold text-[#1F4235] mr-2">{idx + 1}.</span>
+                    {step.text}
+                  </li>
+                ))}
+              </ol>
+            </section>
+
+            {selectedRecipe.notes && (
+              <section className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm">
+                <strong className="block mb-1">Notizen / Tipp:</strong>
+                {selectedRecipe.notes}
+              </section>
+            )}
+          </article>
+        )}
+      </main>
+
+      {/* Persistente Timer-Leiste */}
+      <TimerBar />
+
+      {/* Untere Tab-Leiste (iPhone-first) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-20 bg-white border-t border-gray-200 px-2 py-1 no-print">
+        <div className="max-w-xl mx-auto grid grid-cols-3 gap-1">
+          <button
+            onClick={() => {
+              setTab('recipes');
+              setSelectedRecipe(null);
+              setEditingMode(null);
+            }}
+            className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-xs font-semibold ${
+              tab === 'recipes' ? 'text-[#1F4235] bg-[#EEF3F0]' : 'text-gray-500'
+            }`}
+          >
+            <BookOpen className="w-5 h-5 mb-0.5" />
+            Rezepte
+          </button>
+          <button
+            onClick={() => setTab('import')}
+            className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-xs font-semibold ${
+              tab === 'import' ? 'text-[#1F4235] bg-[#EEF3F0]' : 'text-gray-500'
+            }`}
+          >
+            <FileSpreadsheet className="w-5 h-5 mb-0.5" />
+            Import / Update
+          </button>
+          <button
+            onClick={() => setTab('export')}
+            className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-xs font-semibold ${
+              tab === 'export' ? 'text-[#1F4235] bg-[#EEF3F0]' : 'text-gray-500'
+            }`}
+          >
+            <Download className="w-5 h-5 mb-0.5" />
+            Export
+          </button>
+        </div>
+      </nav>
+
+      {webImgOpen && selectedRecipe && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
+          <div className="bg-white w-full max-w-2xl rounded-t-2xl sm:rounded-2xl p-5 max-h-[88vh] overflow-y-auto space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-[#1A241E]">
+                {webImgTarget?.kind === 'ingredient'
+                  ? `Bildchen für „${webImgTarget.key}“ wählen`
+                  : 'Passendes Bild im Netz suchen'}
+              </h2>
+              <button
+                onClick={() => {
+                  cancelWebImageOp();
+                  setWebImgOpen(false);
+                }}
+                className="p-2 rounded-lg hover:bg-gray-100"
+                aria-label="Schließen"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="search"
+                value={webImgQuery}
+                onChange={(e) => setWebImgQuery(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && runWebImageSearch()}
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-gray-300 text-sm"
+                placeholder="Suchbegriff (z. B. Speisename)..."
+              />
+              <button
+                onClick={runWebImageSearch}
+                disabled={webImgLoading}
+                className="px-4 py-2.5 rounded-xl bg-[#1F4235] text-white font-semibold text-sm"
+              >
+                Suchen
+              </button>
+            </div>
+
+            {webImgProgress && (
+              <div className="p-3.5 rounded-xl bg-[#EEF3F0] border border-[#DCE4DF] space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#1F4235]">
+                  <span>
+                    {webImgProgress.label} ({webImgProgress.seconds}s)
+                  </span>
+                  <button
+                    onClick={cancelWebImageOp}
+                    className="text-red-700 hover:underline font-semibold min-h-0 py-0.5 px-1"
+                  >
+                    Abbrechen
+                  </button>
+                </div>
+                <div className="w-full h-2.5 bg-white rounded-full overflow-hidden border border-[#DCE4DF]">
+                  <div
+                    className="h-full bg-[#1F4235] transition-all duration-300"
+                    style={{ width: `${webImgProgress.pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {webImgError && <p className="text-sm text-amber-800 bg-amber-50 p-3 rounded-xl">{webImgError}</p>}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {webImgResults.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => selectWebImage(item)}
+                  disabled={webImgSavingId !== null}
+                  className="text-left rounded-xl border border-gray-200 overflow-hidden hover:border-[#1F4235] transition flex flex-col bg-[#F7F8F6] disabled:opacity-60"
+                >
+                  <div className="aspect-[4/3] w-full bg-gray-200 overflow-hidden">
+                    <img
+                      src={item.thumbUrl}
+                      alt={item.title}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                    />
+                  </div>
+                  <div className="p-2.5 space-y-1 flex-1 flex flex-col justify-between">
+                    <p className="text-xs font-semibold text-[#1A241E] line-clamp-2">{item.title}</p>
+                    <p className="text-[11px] text-gray-500 truncate">
+                      {webImgSavingId === item.id ? 'Wird optimiert & gespeichert…' : `Quelle: ${item.sourceName}`}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <p className="text-xs text-gray-500 flex-1">
+                Ausgewählte Bilder werden automatisch verkleinert, von Metadaten bereinigt und lokal gespeichert. Bitte
+                beachte bei fremden Bildern die jeweiligen Bildrechte.
+              </p>
+              {webImgTarget?.kind === 'ingredient' && iconByIngKey.has(webImgTarget.key) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await offlineDb.ingredientIcons.delete(webImgTarget.key);
+                    await loadData();
+                    setWebImgOpen(false);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-red-50 text-red-700 border border-red-200 text-xs font-semibold hover:bg-red-100 shrink-0 min-h-0"
+                >
+                  ✕ Vorhandenes Bildchen löschen
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cookModeOpen && selectedRecipe && (
+        <CookMode
+          recipe={selectedRecipe}
+          servings={servings}
+          recipePhotoUrl={photoByRecipeId.get(selectedRecipe.id)?.detailDataUrl}
+          ingredientIcons={iconByIngKey}
+          onClose={() => setCookModeOpen(false)}
+          onFinished={async () => {
+            await offlineDb.recipes.update(selectedRecipe.id, {
+              cookedCount: (selectedRecipe.cookedCount ?? 0) + 1,
+              lastCookedAt: new Date().toISOString(),
+            });
+            setCookModeOpen(false);
+            loadData();
+          }}
+        />
+      )}
+    </div>
+  );
+}

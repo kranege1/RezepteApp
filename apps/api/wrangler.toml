@@ -1,0 +1,13 @@
+name = "rezepte-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Cloudflare R2 Bucket für Rezeptfotos (bis 10 GB kostenlos)
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "rezepte-media"
+
+# Täglicher Backup-Cron (NFR-07)
+[triggers]
+crons = ["0 3 * * *"]
