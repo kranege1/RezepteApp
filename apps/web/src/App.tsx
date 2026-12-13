@@ -22,6 +22,7 @@ import {
 import { ALL_CATEGORIES, MAIN_CATEGORIES, type Recipe } from '@rezepte/shared';
 import { offlineDb, type IngredientIcon, type LocalPhoto } from './db/offlineDb';
 import { searchRecipes } from './utils/search';
+import { collectSourceGroups, getRecipeSourceGroup } from './utils/sources';
 import { optimizeImageFile, optimizeSquareIcon } from './utils/imageOptimizer';
 import { fetchImageAsBlob, searchWebImagesForDish, type WebImageCandidate } from './utils/imageSearch';
 import { buildIngredientSearchTerm, buildRecipeImageSearchQuery, normalizeIngredientKey } from './utils/ingredientHelper';
@@ -66,6 +67,14 @@ export function App() {
   const [ingredientInput, setIngredientInput] = useState('');
   const [ingredientChips, setIngredientChips] = useState<string[]>([]);
   const [selectedMainCat, setSelectedMainCat] = useState<string>('');
+  const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('rezepte_selected_sources');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [statusFilter, setStatusFilter] = useState<'published' | 'draft'>('published');
   const [shuffleSeed, setShuffleSeed] = useState<number>(() => Date.now());
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -149,8 +158,26 @@ export function App() {
     return map;
   }, [ingredientIcons]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('rezepte_selected_sources', JSON.stringify(selectedSourceIds));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [selectedSourceIds]);
+
+  const sourceGroups = useMemo(() => collectSourceGroups(recipes, statusFilter), [recipes, statusFilter]);
+
+  const toggleSourceId = (id: string) => {
+    setSelectedSourceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   const hasActiveSearch =
-    query.trim().length > 0 || ingredientChips.length > 0 || Boolean(selectedMainCat) || statusFilter !== 'published';
+    query.trim().length > 0 ||
+    ingredientChips.length > 0 ||
+    Boolean(selectedMainCat) ||
+    selectedSourceIds.length > 0 ||
+    statusFilter !== 'published';
 
   // Wechsle die Vorschläge alle 15 Sekunden automatisch, solange keine Suchkriterien aktiv sind
   useEffect(() => {
@@ -165,7 +192,7 @@ export function App() {
     const rawHits = searchRecipes(recipes, query, ingredientChips, {
       status: statusFilter,
     });
-    const filtered = !selectedMainCat
+    const catFiltered = !selectedMainCat
       ? rawHits
       : rawHits.filter((h) => {
           const validSubIds = new Set(
@@ -173,6 +200,11 @@ export function App() {
           );
           return validSubIds.has(h.recipe.categoryId);
         });
+
+    const filtered =
+      selectedSourceIds.length === 0
+        ? catFiltered
+        : catFiltered.filter((h) => selectedSourceIds.includes(getRecipeSourceGroup(h.recipe).id));
 
     if (hasActiveSearch) return filtered;
 
@@ -185,7 +217,7 @@ export function App() {
       [copy[i], copy[j]] = [copy[j], copy[i]];
     }
     return copy;
-  }, [recipes, query, ingredientChips, statusFilter, selectedMainCat, hasActiveSearch, shuffleSeed]);
+  }, [recipes, query, ingredientChips, statusFilter, selectedMainCat, selectedSourceIds, hasActiveSearch, shuffleSeed]);
 
   const openRecipe = (r: Recipe) => {
     setSelectedRecipe(r);
@@ -734,6 +766,41 @@ export function App() {
                       {statusFilter === 'draft' ? 'Zeige: Entwürfe' : 'Zeige: Freigegeben'}
                     </button>
                   </div>
+
+                  {/* Quellen-Gruppen (Multi-Select) */}
+                  {sourceGroups.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-100">
+                      <span className="text-xs font-semibold text-gray-500 mr-1">Quellen:</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSourceIds([])}
+                        className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                          selectedSourceIds.length === 0
+                            ? 'bg-[#2F5D50] text-white border-[#2F5D50]'
+                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                        }`}
+                      >
+                        Alle
+                      </button>
+                      {sourceGroups.map((grp) => {
+                        const active = selectedSourceIds.includes(grp.id);
+                        return (
+                          <button
+                            key={grp.id}
+                            type="button"
+                            onClick={() => toggleSourceId(grp.id)}
+                            className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                              active
+                                ? 'bg-[#1F4235] text-white border-[#1F4235]'
+                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                            }`}
+                          >
+                            {grp.label} ({grp.count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Ergebnisliste */}
@@ -851,7 +918,7 @@ export function App() {
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#2F5D50] font-semibold">
                 <span>{ALL_CATEGORIES.find((c) => c.id === selectedRecipe.categoryId)?.name}</span>
                 {selectedRecipe.externalId && <span>• #{selectedRecipe.externalId}</span>}
-                {selectedRecipe.source?.url && (
+                {selectedRecipe.source?.url ? (
                   <a
                     href={selectedRecipe.source.url}
                     target="_blank"
@@ -860,6 +927,13 @@ export function App() {
                   >
                     Quelle: {selectedRecipe.source.name}
                   </a>
+                ) : selectedRecipe.source?.name ? (
+                  <span className="text-gray-600">Quelle: {selectedRecipe.source.name}</span>
+                ) : (
+                  <span className="text-gray-500">• {getRecipeSourceGroup(selectedRecipe).label}</span>
+                )}
+                {selectedRecipe.source?.author && (
+                  <span className="text-gray-600">• Autor: {selectedRecipe.source.author}</span>
                 )}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3">

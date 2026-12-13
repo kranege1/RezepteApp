@@ -26,6 +26,7 @@ export interface RawImportRow {
   ingredientsRaw?: string;
   instructionsRaw?: string;
   notesRaw?: string;
+  sourceRaw?: string;
   legacyIdRaw?: string;
   externalIdRaw?: string;
   sourceDateRaw?: string;
@@ -418,6 +419,7 @@ export function parseXlsxBuffer(buffer: ArrayBuffer | Uint8Array): RawImportRow[
   const idxIngredients = findCol(headers, ['zutaten']);
   const idxInstructions = findCol(headers, ['zubereitung']);
   const idxNotes = findCol(headers, ['bemerkung']);
+  const idxSource = findCol(headers, ['quellen', 'quelle']);
   const idxLegacyId = findCol(headers, ['rznr']);
   const idxExternalId = findCol(headers, ['rezeptnummer neu']);
   const idxSourceDate = findCol(headers, ['rezept urspr. vom']);
@@ -439,6 +441,7 @@ export function parseXlsxBuffer(buffer: ArrayBuffer | Uint8Array): RawImportRow[
       ingredientsRaw: str(idxIngredients),
       instructionsRaw: str(idxInstructions),
       notesRaw: str(idxNotes),
+      sourceRaw: str(idxSource),
       legacyIdRaw: str(idxLegacyId),
       externalIdRaw: str(idxExternalId),
       sourceDateRaw: str(idxSourceDate),
@@ -556,8 +559,32 @@ export function analyzeImport(
 
     // Source & person/occasion tags
     let source: Source | undefined;
+    const rawSourceName = raw.sourceRaw?.trim();
     const sourceUrl = ingParsed.extractedUrl ?? notesParsed.extractedUrl;
-    if (sourceUrl) {
+    if (rawSourceName) {
+      const isUrl = /^https?:\/\//i.test(rawSourceName);
+      let displayName = rawSourceName;
+      if (isUrl) {
+        try {
+          displayName = new URL(rawSourceName).hostname.replace(/^www\./, '');
+        } catch {
+          displayName = rawSourceName;
+        }
+      }
+      source = {
+        id: deterministicUuid(`src:${displayName}`),
+        type: /^tv\b|^wdr\b/i.test(displayName)
+          ? 'tv'
+          : /kochbuch/i.test(displayName)
+            ? 'book'
+            : sourceUrl || isUrl
+              ? 'website'
+              : 'book',
+        name: displayName,
+        author: notesParsed.extractedAuthor,
+        url: isUrl ? rawSourceName : sourceUrl,
+      };
+    } else if (sourceUrl) {
       let host = 'Website';
       try {
         host = new URL(sourceUrl).hostname.replace(/^www\./, '');
