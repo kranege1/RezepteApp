@@ -132,11 +132,16 @@ app.get('/api/health', (c) => {
 });
 
 app.get('/api/sync/status', async (c) => {
-  const cloudEnabled = Boolean(c.env.DATABASE_URL);
-  const pinRequired = Boolean(c.env.HOUSEHOLD_PIN?.trim());
+  const cloudEnabled = Boolean(c.env?.DATABASE_URL);
+  const pinRequired = Boolean(c.env?.HOUSEHOLD_PIN?.trim());
   const pinValid = checkPin(c);
   if (!cloudEnabled) {
-    return c.json({ cloudEnabled: false, pinRequired, pinValid });
+    return c.json({
+      cloudEnabled: false,
+      pinRequired,
+      pinValid,
+      envKeys: Object.keys((c.env as Record<string, unknown>) ?? {}),
+    });
   }
   try {
     await ensureSchema(c.env.DATABASE_URL!);
