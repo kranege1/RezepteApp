@@ -513,14 +513,20 @@ export function App() {
     setWebImgError(null);
     setWebImgLoading(true);
     const ticker = startProgressTicker('Suche nach den 3 besten Bildern…', 20);
+    let lastStage = '';
     try {
       const results = await searchWebImagesForDish(searchTerm, {
         signal: controller.signal,
-        onStage: (label, pct) => setWebImgProgress((p) => ({ label, pct, seconds: p?.seconds ?? 0 })),
+        onStage: (label, pct) => {
+          lastStage = label;
+          setWebImgProgress((p) => ({ label, pct, seconds: p?.seconds ?? 0 }));
+        },
       });
       setWebImgResults(results);
       if (results.length === 0) {
-        setWebImgError('Keine passenden Bilder gefunden. Passe den Suchbegriff oben an.');
+        setWebImgError(
+          `Keine passenden Bilder gefunden. Geprüft: ${lastStage.replace(/^Abgeschlossen\s*/, '') || 'Web-Bildquellen'}.`
+        );
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {

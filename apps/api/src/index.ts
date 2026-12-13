@@ -479,7 +479,9 @@ app.get('/api/images/search', async (c) => {
   const q = c.req.query('q')?.trim() || '';
   const limit = Math.min(15, Math.max(1, Number(c.req.query('limit')) || 3));
   if (!q) return c.json({ error: 'Suchbegriff fehlt', results: [] }, 400);
+  const tried: string[] = [];
   try {
+    tried.push('DuckDuckGo');
     const tokenRes = await fetch(`https://duckduckgo.com/?q=${encodeURIComponent(q)}&iax=images&ia=images`, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)' },
       signal: AbortSignal.timeout(5000),
@@ -511,13 +513,14 @@ app.get('/api/images/search', async (c) => {
           sourceName: r.source || 'Websuche',
           sourceUrl: r.url,
         }));
-        if (results.length > 0) return c.json({ results });
+        if (results.length > 0) return c.json({ results, provider: 'DuckDuckGo', tried });
       }
     }
   } catch {
     // Fallback to Pixabay / Pexels / Openverse
   }
   if (c.env.PIXABAY_API_KEY) {
+    tried.push('Pixabay');
     try {
       const pxRes = await fetch(
         `https://pixabay.com/api/?key=${encodeURIComponent(c.env.PIXABAY_API_KEY)}&q=${encodeURIComponent(
@@ -537,13 +540,16 @@ app.get('/api/images/search', async (c) => {
           sourceName: 'Pixabay',
           sourceUrl: r.pageURL,
         }));
-        if (results.length > 0) return c.json({ results });
+        if (results.length > 0) return c.json({ results, provider: 'Pixabay', tried });
       }
     } catch {
       // Fallback to Pexels / Openverse
     }
+  } else {
+    tried.push('Pixabay (kein Key)');
   }
   if (c.env.PEXELS_API_KEY) {
+    tried.push('Pexels');
     try {
       const peRes = await fetch(
         `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&per_page=${Math.max(5, limit)}&locale=de-DE`,
@@ -569,12 +575,15 @@ app.get('/api/images/search', async (c) => {
           sourceName: 'Pexels',
           sourceUrl: r.url,
         }));
-        if (results.length > 0) return c.json({ results });
+        if (results.length > 0) return c.json({ results, provider: 'Pexels', tried });
       }
     } catch {
       // Fallback to Openverse
     }
+  } else {
+    tried.push('Pexels (kein Key)');
   }
+  tried.push('Openverse');
   try {
     const ovRes = await fetch(
       `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=${Math.max(5, limit)}`,
@@ -598,12 +607,12 @@ app.get('/api/images/search', async (c) => {
         sourceName: r.source || 'Openverse',
         sourceUrl: r.foreign_landing_url,
       }));
-      if (results.length > 0) return c.json({ results });
+      if (results.length > 0) return c.json({ results, provider: 'Openverse', tried });
     }
   } catch {
     // ignore
   }
-  return c.json({ results: [] });
+  return c.json({ results: [], tried });
 });
 
 app.get('/api/ingredients/suggest', async (c) => {
