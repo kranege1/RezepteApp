@@ -1,4 +1,21 @@
+import { execSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
+
+function resolveAppVersion(): string {
+  const envSha = (process.env.WORKERS_CI_COMMIT_SHA || process.env.CF_PAGES_COMMIT_SHA || '').slice(0, 7);
+  try {
+    const count = Number(execSync('git rev-list --count HEAD', { encoding: 'utf8' }).trim());
+    const sha = envSha || execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
+    if (Number.isFinite(count) && count > 1) {
+      return `V1.${count} (${sha})`;
+    }
+    return sha ? `V1.5 (${sha})` : 'V1.5';
+  } catch {
+    return envSha ? `V1.5 (${envSha})` : 'V1.5';
+  }
+}
+
+const APP_VERSION = resolveAppVersion();
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -216,7 +233,16 @@ function localImageSearchPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   plugins: [
+    {
+      name: 'inject-app-version-html',
+      transformIndexHtml(html) {
+        return html.replace(/%APP_VERSION%/g, APP_VERSION);
+      },
+    },
     localImageSearchPlugin(),
     react(),
     tailwindcss(),

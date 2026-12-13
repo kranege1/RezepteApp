@@ -563,7 +563,7 @@ export function App() {
             <BookOpen className="w-6 h-6 text-[#A7C4B5]" />
             <div>
               <h1 className="font-bold text-lg leading-tight">
-                Rezeptbuch <span className="text-xs font-normal text-[#A7C4B5]">V1.5</span>
+                Rezeptbuch <span className="text-xs font-normal text-[#A7C4B5]">{__APP_VERSION__}</span>
               </h1>
               <p className="text-xs text-[#A7C4B5]">
                 {recipes.filter((r) => r.status === 'published').length} Rezepte •{' '}
