@@ -21,7 +21,8 @@ export function BatchImageImporter({
     (r) => r.status !== 'deleted' && !existingPhotoRecipeIds.has(r.id)
   ).length;
 
-  const { running, stopping, processed, savedCount, skippedCount, totalToProcess, currentTitle } = batchState;
+  const { running, stopping, processed, savedCount, skippedCount, totalToProcess, currentTitle, lastPreviewUrl, lastPreviewTitle } =
+    batchState;
   const pct = totalToProcess > 0 ? Math.round((processed / totalToProcess) * 100) : 0;
 
   return (
@@ -40,17 +41,27 @@ export function BatchImageImporter({
       </div>
 
       {running && (
-        <div className="p-3.5 rounded-xl bg-[#EEF3F0] border border-[#DCE4DF] space-y-2">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#1F4235]">
-            <span className="truncate pr-2">
-              {processed} / {totalToProcess} ({pct}%) – {currentTitle}
-            </span>
-            <span className="shrink-0">
-              ✓ {savedCount} • ✕ {skippedCount}
-            </span>
-          </div>
-          <div className="w-full h-3 bg-white rounded-full overflow-hidden border border-[#DCE4DF]">
-            <div className="h-full bg-[#1F4235] transition-all duration-300" style={{ width: `${pct}%` }} />
+        <div className="p-3.5 rounded-xl bg-[#EEF3F0] border border-[#DCE4DF] flex items-center gap-3">
+          {lastPreviewUrl && (
+            <img
+              src={lastPreviewUrl}
+              alt={lastPreviewTitle || 'Aktuelles Beispielbild'}
+              title={lastPreviewTitle ? `Zuletzt geladen: ${lastPreviewTitle}` : undefined}
+              className="w-11 h-11 rounded-lg object-cover border border-[#DCE4DF] bg-white shrink-0 shadow-xs"
+            />
+          )}
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#1F4235]">
+              <span className="truncate pr-2">
+                {processed} / {totalToProcess} ({pct}%) – {currentTitle}
+              </span>
+              <span className="shrink-0">
+                ✓ {savedCount} • ✕ {skippedCount}
+              </span>
+            </div>
+            <div className="w-full h-3 bg-white rounded-full overflow-hidden border border-[#DCE4DF]">
+              <div className="h-full bg-[#1F4235] transition-all duration-300" style={{ width: `${pct}%` }} />
+            </div>
           </div>
         </div>
       )}

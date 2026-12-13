@@ -14,6 +14,8 @@ export interface BatchImageState {
   skippedCount: number;
   totalToProcess: number;
   currentTitle: string;
+  lastPreviewUrl?: string;
+  lastPreviewTitle?: string;
 }
 
 export function useBatchImageRunner(onBatchProgress: () => void) {
@@ -81,6 +83,7 @@ export function useBatchImageRunner(onBatchProgress: () => void) {
             };
             await offlineDb.photos.put(photo);
             pushPhotoToCloud(photo);
+            setState((prev) => ({ ...prev, lastPreviewUrl: thumbDataUrl, lastPreviewTitle: recipe.title }));
             stored = true;
             break;
           } catch {
