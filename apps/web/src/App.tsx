@@ -66,6 +66,7 @@ export function App() {
   const [editUnitInput, setEditUnitInput] = useState('g');
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestInfo, setSuggestInfo] = useState<string | null>(null);
+  const [photoPasteMsg, setPhotoPasteMsg] = useState<string | null>(null);
   const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
@@ -390,16 +391,14 @@ export function App() {
     await loadData();
   };
 
-  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>, recipeId: string) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(file);
+  const saveRecipePhotoBlob = async (recipeId: string, blob: Blob, sourceOrigin: 'camera' | 'web') => {
+    const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(blob);
     const photo: LocalPhoto = {
       id: crypto.randomUUID(),
       recipeId,
       thumbDataUrl,
       detailDataUrl,
-      sourceOrigin: 'camera',
+      sourceOrigin,
       createdAt: new Date().toISOString(),
       synced: false,
     };
@@ -407,6 +406,80 @@ export function App() {
     pushPhotoToCloud(photo);
     await loadData();
   };
+
+  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>, recipeId: string) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await saveRecipePhotoBlob(recipeId, file, 'camera');
+  };
+
+  const pasteRecipePhotoFromClipboard = async (recipeId: string) => {
+    setPhotoPasteMsg(null);
+    try {
+      if (navigator.clipboard && 'read' in navigator.clipboard) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            await saveRecipePhotoBlob(recipeId, blob, 'web');
+            setPhotoPasteMsg('Bild aus Zwischenablage gespeichert.');
+            return;
+          }
+        }
+      }
+      if (navigator.clipboard?.readText) {
+        const text = (await navigator.clipboard.readText()).trim();
+        if (/^https?:\/\/|^data:image\//i.test(text)) {
+          const blob = text.startsWith('data:image/')
+            ? await (await fetch(text)).blob()
+            : await fetchImageAsBlob(text);
+          await saveRecipePhotoBlob(recipeId, blob, 'web');
+          setPhotoPasteMsg('Bild aus Link gespeichert.');
+          return;
+        }
+      }
+      setPhotoPasteMsg('Kein Bild in der Zwischenablage gefunden (oder direkt Cmd/Strg+V drücken).');
+    } catch {
+      setPhotoPasteMsg('Zwischenablage blockiert — drücke direkt Cmd+V / Strg+V auf dieser Seite.');
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedRecipe || editingMode || webImgOpen) return;
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const imgItem = items.find((it) => it.type.startsWith('image/'));
+      if (imgItem) {
+        const file = imgItem.getAsFile();
+        if (file) {
+          e.preventDefault();
+          await saveRecipePhotoBlob(selectedRecipe.id, file, 'web');
+          setPhotoPasteMsg('Bild aus Zwischenablage gespeichert.');
+        }
+        return;
+      }
+      const text = e.clipboardData?.getData('text')?.trim() || '';
+      if (/^https?:\/\/|^data:image\//i.test(text)) {
+        e.preventDefault();
+        try {
+          const blob = text.startsWith('data:image/')
+            ? await (await fetch(text)).blob()
+            : await fetchImageAsBlob(text);
+          await saveRecipePhotoBlob(selectedRecipe.id, blob, 'web');
+          setPhotoPasteMsg('Bild aus Link gespeichert.');
+        } catch {
+          setPhotoPasteMsg('Kopierter Bild-Link konnte nicht geladen werden.');
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [selectedRecipe, editingMode, webImgOpen]);
 
   const startProgressTicker = (initialLabel: string, initialPct: number) => {
     const start = Date.now();
@@ -1121,15 +1194,23 @@ export function App() {
                     <span>Noch kein Foto vorhanden</span>
                   </div>
                 )}
-                <div className="no-print absolute bottom-3 right-3 flex flex-wrap gap-2">
+                <div className="no-print absolute bottom-3 right-3 flex flex-wrap gap-2 justify-end">
                   <button
                     onClick={() => openWebImageSearch(selectedRecipe)}
                     disabled={!isOnline}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow disabled:opacity-50"
+                    className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow disabled:opacity-50"
                   >
                     <Globe className="w-4 h-4" /> Bild im Netz suchen
                   </button>
-                  <label className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow cursor-pointer">
+                  <button
+                    type="button"
+                    onClick={() => pasteRecipePhotoFromClipboard(selectedRecipe.id)}
+                    className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow"
+                    title="Kopiertes Bild oder Bild-URL aus der Zwischenablage einfügen (oder Cmd/Strg+V)"
+                  >
+                    📋 Aus Zwischenablage
+                  </button>
+                  <label className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/95 text-[#1F4235] font-semibold text-sm shadow cursor-pointer">
                     <Camera className="w-4 h-4" /> Foto aufnehmen
                     <input
                       type="file"
@@ -1141,6 +1222,11 @@ export function App() {
                   </label>
                 </div>
               </div>
+              {photoPasteMsg && (
+                <p className="no-print text-xs text-[#1F4235] bg-[#EEF3F0] border border-[#DCE4DF] px-3 py-2 rounded-xl">
+                  {photoPasteMsg}
+                </p>
+              )}
             </div>
 
             {/* Portionsskalierung (FR-104 & URS 10.1 Ehrliche Anzeige) */}
