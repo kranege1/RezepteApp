@@ -1,0 +1,145 @@
+import type { Recipe } from '@rezepte/shared';
+import { offlineDb, type IngredientIcon, type LocalPhoto } from '../db/offlineDb';
+
+const PIN_STORAGE_KEY = 'rezeptbuch_household_pin';
+
+export function getSavedHouseholdPin(): string {
+  return localStorage.getItem(PIN_STORAGE_KEY) || '';
+}
+
+export function setSavedHouseholdPin(pin: string) {
+  if (pin.trim()) localStorage.setItem(PIN_STORAGE_KEY, pin.trim());
+  else localStorage.removeItem(PIN_STORAGE_KEY);
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const pin = getSavedHouseholdPin();
+  return {
+    ...(pin ? { 'X-Household-Pin': pin } : {}),
+    ...extra,
+  };
+}
+
+export interface CloudStatus {
+  cloudEnabled: boolean;
+  pinRequired: boolean;
+  pinValid: boolean;
+  recipeCount?: number;
+  photoCount?: number;
+  iconCount?: number;
+}
+
+export async function fetchCloudStatus(): Promise<CloudStatus> {
+  try {
+    const res = await fetch('/api/sync/status', {
+      headers: authHeaders(),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return { cloudEnabled: false, pinRequired: false, pinValid: true };
+    return (await res.json()) as CloudStatus;
+  } catch {
+    return { cloudEnabled: false, pinRequired: false, pinValid: true };
+  }
+}
+
+export async function pullAllFromCloud(): Promise<{ recipes: number; photos: number; icons: number }> {
+  const res = await fetch('/api/sync/pull', {
+    headers: authHeaders(),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) throw new Error(`Sync-Fehler (${res.status})`);
+  const data = (await res.json()) as {
+    recipes: Recipe[];
+    photos: LocalPhoto[];
+    ingredientIcons: IngredientIcon[];
+  };
+
+  if (data.recipes.length > 0) {
+    await offlineDb.recipes.bulkPut(data.recipes);
+  }
+  if (data.photos.length > 0) {
+    await offlineDb.photos.bulkPut(data.photos);
+  }
+  if (data.ingredientIcons.length > 0) {
+    await offlineDb.ingredientIcons.bulkPut(data.ingredientIcons);
+  }
+  return {
+    recipes: data.recipes.length,
+    photos: data.photos.length,
+    icons: data.ingredientIcons.length,
+  };
+}
+
+export async function pushRecipeToCloud(recipe: Recipe): Promise<void> {
+  if (!navigator.onLine) return;
+  try {
+    await fetch(`/api/recipes/${encodeURIComponent(recipe.id)}`, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(recipe),
+    });
+  } catch {
+    // Offline/local fallback
+  }
+}
+
+export async function pushRecipesBatchToCloud(
+  recipes: Recipe[],
+  fileName?: string,
+  fileHash?: string,
+  onProgress?: (done: number, total: number) => void
+): Promise<void> {
+  if (!navigator.onLine || recipes.length === 0) return;
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < recipes.length; i += CHUNK_SIZE) {
+    const chunk = recipes.slice(i, i + CHUNK_SIZE);
+    const isLast = i + CHUNK_SIZE >= recipes.length;
+    await fetch('/api/import/commit', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        recipes: chunk,
+        ...(isLast && fileName ? { fileName, fileHash } : {}),
+      }),
+    });
+    onProgress?.(Math.min(recipes.length, i + CHUNK_SIZE), recipes.length);
+  }
+}
+
+export async function pushPhotoToCloud(photo: LocalPhoto): Promise<void> {
+  if (!navigator.onLine) return;
+  try {
+    await fetch('/api/photos', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(photo),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function pushIngredientIconToCloud(icon: IngredientIcon): Promise<void> {
+  if (!navigator.onLine) return;
+  try {
+    await fetch('/api/ingredient-icons', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(icon),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function deleteIngredientIconFromCloud(key: string): Promise<void> {
+  if (!navigator.onLine) return;
+  try {
+    await fetch(`/api/ingredient-icons/${encodeURIComponent(key)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+  } catch {
+    // ignore
+  }
+}

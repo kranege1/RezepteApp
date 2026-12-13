@@ -4,6 +4,7 @@ import { offlineDb, type LocalPhoto } from '../db/offlineDb';
 import { optimizeImageFile } from '../utils/imageOptimizer';
 import { fetchImageAsBlob, searchWebImagesForDish } from '../utils/imageSearch';
 import { buildRecipeImageSearchQuery } from '../utils/ingredientHelper';
+import { pushPhotoToCloud } from '../utils/cloudSync';
 
 export interface BatchImageState {
   running: boolean;
@@ -79,6 +80,7 @@ export function useBatchImageRunner(onBatchProgress: () => void) {
               synced: false,
             };
             await offlineDb.photos.put(photo);
+            pushPhotoToCloud(photo);
             stored = true;
             break;
           } catch {

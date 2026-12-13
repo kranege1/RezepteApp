@@ -5,6 +5,7 @@ import { offlineDb } from '../db/offlineDb';
 import { optimizeSquareIcon } from '../utils/imageOptimizer';
 import { fetchImageAsBlob, searchWebImagesForDish, searchWikipediaIngredientImage } from '../utils/imageSearch';
 import { buildIngredientSearchTerm, isNonIngredientMetadata, normalizeIngredientKey } from '../utils/ingredientHelper';
+import { pushIngredientIconToCloud } from '../utils/cloudSync';
 
 interface BatchIngredientIconImporterProps {
   recipes: Recipe[];
@@ -98,12 +99,14 @@ export function BatchIngredientIconImporter({
               blob = await fetchImageAsBlob(candidate.fullUrl, controller.signal);
             }
             const dataUrl = await optimizeSquareIcon(blob, 128);
-            await offlineDb.ingredientIcons.put({
+            const iconObj = {
               key: item.key,
               label: item.label,
               dataUrl,
               createdAt: new Date().toISOString(),
-            });
+            };
+            await offlineDb.ingredientIcons.put(iconObj);
+            pushIngredientIconToCloud(iconObj);
             stored = true;
             break;
           } catch {

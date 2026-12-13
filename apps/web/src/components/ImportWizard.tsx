@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Upload } from 'lucide-react';
 import { analyzeImport, type ImportDryRunReport, type Recipe } from '@rezepte/shared';
 import { offlineDb } from '../db/offlineDb';
+import { fetchCloudStatus, pushRecipesBatchToCloud } from '../utils/cloudSync';
 
 interface ImportWizardProps {
   existingRecipes: Recipe[];
@@ -49,6 +50,13 @@ export function ImportWizard({ existingRecipes, onImportDone }: ImportWizardProp
         }
       }
       await offlineDb.recipes.bulkPut(toWrite);
+      const cloud = await fetchCloudStatus();
+      if (cloud.cloudEnabled && cloud.pinValid && toWrite.length > 0) {
+        setStatusMsg(`Speichere ${toWrite.length} Rezepte in der Cloud-Datenbank…`);
+        await pushRecipesBatchToCloud(toWrite, report.fileName, report.fileHash, (done, total) => {
+          setStatusMsg(`Cloud-Sync: ${done} / ${total} Rezepte…`);
+        });
+      }
       setStatusMsg(
         `Import abgeschlossen: ${report.newCount} neu, ${report.updatedCount} aktualisiert, ${report.unchangedCount} unverändert.`
       );

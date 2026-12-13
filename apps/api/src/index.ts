@@ -15,12 +15,102 @@ import {
 
 type Env = {
   DATABASE_URL?: string;
+  HOUSEHOLD_PIN?: string;
   MEDIA_BUCKET?: R2Bucket;
 };
 
 const app = new Hono<{ Bindings: Env }>();
 
 app.use('*', cors());
+
+let schemaInitialized = false;
+
+async function ensureSchema(databaseUrl: string) {
+  if (schemaInitialized) return;
+  const sql = neon(databaseUrl);
+  await sql`
+    CREATE TABLE IF NOT EXISTS recipes (
+      id UUID PRIMARY KEY,
+      external_id INTEGER UNIQUE,
+      legacy_id TEXT,
+      slug TEXT NOT NULL,
+      title TEXT NOT NULL,
+      subtitle TEXT,
+      status TEXT NOT NULL DEFAULT 'published',
+      category_id TEXT NOT NULL,
+      legacy_category TEXT,
+      description TEXT,
+      servings DOUBLE PRECISION,
+      yield_text TEXT,
+      prep_minutes INTEGER,
+      cook_minutes INTEGER,
+      rest_minutes INTEGER,
+      total_minutes INTEGER,
+      difficulty TEXT,
+      cuisine TEXT,
+      diets JSONB NOT NULL DEFAULT '[]'::jsonb,
+      allergens JSONB NOT NULL DEFAULT '[]'::jsonb,
+      equipment JSONB NOT NULL DEFAULT '[]'::jsonb,
+      oven_temperature JSONB,
+      source JSONB,
+      source_date TEXT,
+      rating INTEGER,
+      rating_average DOUBLE PRECISION,
+      rating_count INTEGER NOT NULL DEFAULT 0,
+      cooked_count INTEGER NOT NULL DEFAULT 0,
+      last_cooked_at TIMESTAMPTZ,
+      image_id UUID,
+      language TEXT NOT NULL DEFAULT 'de',
+      notes TEXT,
+      legacy_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
+      original_ingredients TEXT NOT NULL,
+      original_instructions TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      derived_from_id UUID,
+      similar_to_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+      duplicate_candidate_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
+      steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+      tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+      version INTEGER NOT NULL DEFAULT 1,
+      deleted_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_by UUID,
+      updated_by UUID
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS cloud_photos (
+      id UUID PRIMARY KEY,
+      recipe_id UUID NOT NULL,
+      thumb_data_url TEXT NOT NULL,
+      detail_data_url TEXT NOT NULL,
+      source_origin TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS cloud_ingredient_icons (
+      key TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      data_url TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS import_runs (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      file_name TEXT NOT NULL,
+      file_hash TEXT NOT NULL,
+      report JSONB NOT NULL,
+      rolled_back BOOLEAN NOT NULL DEFAULT FALSE,
+      executed_by UUID,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  schemaInitialized = true;
+}
 
 function getDb(env: Env) {
   if (!env.DATABASE_URL) {
@@ -30,8 +120,73 @@ function getDb(env: Env) {
   return drizzle(sql, { schema });
 }
 
+function checkPin(c: { env: Env; req: { header: (name: string) => string | undefined } }): boolean {
+  const required = c.env.HOUSEHOLD_PIN?.trim();
+  if (!required) return true;
+  const provided = c.req.header('X-Household-Pin')?.trim();
+  return provided === required;
+}
+
 app.get('/api/health', (c) => {
   return c.json({ ok: true, service: 'rezepte-api', timestamp: new Date().toISOString() });
+});
+
+app.get('/api/sync/status', async (c) => {
+  const cloudEnabled = Boolean(c.env.DATABASE_URL);
+  const pinRequired = Boolean(c.env.HOUSEHOLD_PIN?.trim());
+  const pinValid = checkPin(c);
+  if (!cloudEnabled) {
+    return c.json({ cloudEnabled: false, pinRequired, pinValid });
+  }
+  try {
+    await ensureSchema(c.env.DATABASE_URL!);
+    const sql = neon(c.env.DATABASE_URL!);
+    const [rCount] = await sql`SELECT COUNT(*)::int AS count FROM recipes`;
+    const [pCount] = await sql`SELECT COUNT(*)::int AS count FROM cloud_photos`;
+    const [iCount] = await sql`SELECT COUNT(*)::int AS count FROM cloud_ingredient_icons`;
+    return c.json({
+      cloudEnabled: true,
+      pinRequired,
+      pinValid,
+      recipeCount: rCount?.count ?? 0,
+      photoCount: pCount?.count ?? 0,
+      iconCount: iCount?.count ?? 0,
+    });
+  } catch (err) {
+    return c.json({ cloudEnabled: false, pinRequired, pinValid, error: (err as Error).message });
+  }
+});
+
+app.get('/api/sync/pull', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const db = getDb(c.env);
+  const sql = neon(c.env.DATABASE_URL);
+
+  const recipeRows = await db.select().from(schema.recipes).orderBy(desc(schema.recipes.updatedAt));
+  const photoRows = await sql`SELECT id, recipe_id, thumb_data_url, detail_data_url, source_origin, created_at FROM cloud_photos`;
+  const iconRows = await sql`SELECT key, label, data_url, created_at FROM cloud_ingredient_icons`;
+
+  return c.json({
+    recipes: recipeRows,
+    photos: photoRows.map((p) => ({
+      id: p.id,
+      recipeId: p.recipe_id,
+      thumbDataUrl: p.thumb_data_url,
+      detailDataUrl: p.detail_data_url,
+      sourceOrigin: p.source_origin ?? undefined,
+      createdAt: p.created_at,
+      synced: true,
+    })),
+    ingredientIcons: iconRows.map((i) => ({
+      key: i.key,
+      label: i.label,
+      dataUrl: i.data_url,
+      createdAt: i.created_at,
+    })),
+  });
 });
 
 app.get('/api/categories', (c) => {
@@ -57,12 +212,111 @@ app.get('/api/recipes/:id', async (c) => {
   return c.json({ recipe: row });
 });
 
+app.put('/api/recipes/:id', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const db = getDb(c.env);
+  const r = await c.req.json<Recipe>();
+
+  const [existing] = await db.select().from(schema.recipes).where(eq(schema.recipes.id, r.id));
+  if (!existing) {
+    await db.insert(schema.recipes).values({
+      ...(r as unknown as typeof schema.recipes.$inferInsert),
+      createdAt: new Date(r.createdAt),
+      updatedAt: new Date(r.updatedAt),
+    });
+  } else {
+    await db
+      .update(schema.recipes)
+      .set({
+        title: r.title,
+        subtitle: r.subtitle ?? null,
+        status: r.status,
+        categoryId: r.categoryId,
+        servings: r.servings ?? null,
+        yieldText: r.yieldText ?? null,
+        rating: r.rating ?? null,
+        ratingAverage: r.ratingAverage ?? null,
+        ratingCount: r.ratingCount ?? 0,
+        cookedCount: r.cookedCount ?? 0,
+        lastCookedAt: r.lastCookedAt ? new Date(r.lastCookedAt) : null,
+        notes: r.notes ?? null,
+        ingredients: r.ingredients,
+        steps: r.steps,
+        tags: r.tags,
+        contentHash: r.contentHash,
+        version: r.version,
+        updatedAt: new Date(r.updatedAt),
+      })
+      .where(eq(schema.recipes.id, r.id));
+  }
+  return c.json({ ok: true });
+});
+
+app.put('/api/photos', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const sql = neon(c.env.DATABASE_URL);
+  const p = await c.req.json<{
+    id: string;
+    recipeId: string;
+    thumbDataUrl: string;
+    detailDataUrl: string;
+    sourceOrigin?: string;
+    createdAt: string;
+  }>();
+
+  await sql`
+    INSERT INTO cloud_photos (id, recipe_id, thumb_data_url, detail_data_url, source_origin, created_at)
+    VALUES (${p.id}, ${p.recipeId}, ${p.thumbDataUrl}, ${p.detailDataUrl}, ${p.sourceOrigin ?? null}, ${p.createdAt})
+    ON CONFLICT (id) DO UPDATE SET
+      thumb_data_url = EXCLUDED.thumb_data_url,
+      detail_data_url = EXCLUDED.detail_data_url,
+      source_origin = EXCLUDED.source_origin
+  `;
+  return c.json({ ok: true });
+});
+
+app.put('/api/ingredient-icons', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const sql = neon(c.env.DATABASE_URL);
+  const icon = await c.req.json<{ key: string; label: string; dataUrl: string; createdAt: string }>();
+
+  await sql`
+    INSERT INTO cloud_ingredient_icons (key, label, data_url, created_at)
+    VALUES (${icon.key}, ${icon.label}, ${icon.dataUrl}, ${icon.createdAt})
+    ON CONFLICT (key) DO UPDATE SET
+      label = EXCLUDED.label,
+      data_url = EXCLUDED.data_url
+  `;
+  return c.json({ ok: true });
+});
+
+app.delete('/api/ingredient-icons/:key', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const sql = neon(c.env.DATABASE_URL);
+  const key = decodeURIComponent(c.req.param('key'));
+  await sql`DELETE FROM cloud_ingredient_icons WHERE key = ${key}`;
+  return c.json({ ok: true });
+});
+
 app.post('/api/import/dry-run', async (c) => {
   const form = await c.req.formData();
   const file = form.get('file');
   if (!(file instanceof File)) {
     return c.json({ error: 'Bitte eine XLSX-, CSV- oder JSON-Datei hochladen.' }, 400);
   }
+  await ensureSchema(c.env.DATABASE_URL!);
   const db = getDb(c.env);
   const existingRows = await db.select().from(schema.recipes);
   const buf = await file.arrayBuffer();
@@ -71,9 +325,13 @@ app.post('/api/import/dry-run', async (c) => {
 });
 
 app.post('/api/import/commit', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
   const body = await c.req.json<{
-    fileName: string;
-    fileHash: string;
+    fileName?: string;
+    fileHash?: string;
     recipes: Recipe[];
     conflictDecisions?: Record<string, 'update' | 'skip' | 'duplicate'>;
   }>();
@@ -84,16 +342,17 @@ app.post('/api/import/commit', async (c) => {
   let skipped = 0;
 
   for (const r of body.recipes) {
-    const [existing] = r.externalId
-      ? await db.select().from(schema.recipes).where(eq(schema.recipes.externalId, r.externalId))
-      : [];
+    const [existing] = await db.select().from(schema.recipes).where(eq(schema.recipes.id, r.id));
 
     if (!existing) {
-      await db.insert(schema.recipes).values({
-        ...(r as unknown as typeof schema.recipes.$inferInsert),
-        createdAt: new Date(r.createdAt),
-        updatedAt: new Date(r.updatedAt),
-      });
+      await db
+        .insert(schema.recipes)
+        .values({
+          ...(r as unknown as typeof schema.recipes.$inferInsert),
+          createdAt: new Date(r.createdAt),
+          updatedAt: new Date(r.updatedAt),
+        })
+        .onConflictDoNothing();
       inserted++;
     } else if (existing.contentHash !== r.contentHash) {
       const decision = body.conflictDecisions?.[r.id] ?? 'update';
@@ -106,9 +365,13 @@ app.post('/api/import/commit', async (c) => {
         .set({
           title: r.title,
           categoryId: r.categoryId,
+          status: r.status,
+          servings: r.servings ?? null,
+          yieldText: r.yieldText ?? null,
           ingredients: r.ingredients,
           steps: r.steps,
-          notes: r.notes,
+          notes: r.notes ?? null,
+          rating: r.rating ?? null,
           contentHash: r.contentHash,
           version: existing.version + 1,
           updatedAt: new Date(),
@@ -120,11 +383,13 @@ app.post('/api/import/commit', async (c) => {
     }
   }
 
-  await db.insert(schema.importRuns).values({
-    fileName: body.fileName,
-    fileHash: body.fileHash,
-    report: { inserted, updated, skipped, total: body.recipes.length },
-  });
+  if (body.fileName && body.fileHash) {
+    await db.insert(schema.importRuns).values({
+      fileName: body.fileName,
+      fileHash: body.fileHash,
+      report: { inserted, updated, skipped, total: body.recipes.length },
+    });
+  }
 
   return c.json({ ok: true, inserted, updated, skipped });
 });

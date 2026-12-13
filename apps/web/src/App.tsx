@@ -3,13 +3,16 @@ import {
   BookOpen,
   Camera,
   ChefHat,
+  Cloud,
   Download,
   FileSpreadsheet,
   Globe,
+  Lock,
   Minus,
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   Shuffle,
   Star,
@@ -22,6 +25,17 @@ import { searchRecipes } from './utils/search';
 import { optimizeImageFile, optimizeSquareIcon } from './utils/imageOptimizer';
 import { fetchImageAsBlob, searchWebImagesForDish, type WebImageCandidate } from './utils/imageSearch';
 import { buildIngredientSearchTerm, buildRecipeImageSearchQuery, normalizeIngredientKey } from './utils/ingredientHelper';
+import {
+  deleteIngredientIconFromCloud,
+  fetchCloudStatus,
+  pullAllFromCloud,
+  pushIngredientIconToCloud,
+  pushPhotoToCloud,
+  pushRecipesBatchToCloud,
+  pushRecipeToCloud,
+  setSavedHouseholdPin,
+  type CloudStatus,
+} from './utils/cloudSync';
 import { CookMode } from './components/CookMode';
 import { BatchImageImporter } from './components/BatchImageImporter';
 import { BatchIngredientIconImporter } from './components/BatchIngredientIconImporter';
@@ -55,6 +69,10 @@ export function App() {
   const [statusFilter, setStatusFilter] = useState<'published' | 'draft'>('published');
   const [shuffleSeed, setShuffleSeed] = useState<number>(() => Date.now());
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>({ cloudEnabled: false, pinRequired: false, pinValid: true });
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [cloudUploadMsg, setCloudUploadMsg] = useState<string | null>(null);
 
   const [webImgOpen, setWebImgOpen] = useState(false);
   const [webImgTarget, setWebImgTarget] = useState<
@@ -80,9 +98,30 @@ export function App() {
     setIngredientIcons(allIcons);
   };
 
+  const syncWithCloud = async () => {
+    setSyncingCloud(true);
+    try {
+      const status = await fetchCloudStatus();
+      setCloudStatus(status);
+      if (status.cloudEnabled && status.pinValid) {
+        await pullAllFromCloud();
+        await loadData();
+      }
+    } catch {
+      // ignore offline
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
+
   useEffect(() => {
-    loadData();
-    const onOnline = () => setIsOnline(true);
+    loadData().then(() => {
+      syncWithCloud();
+    });
+    const onOnline = () => {
+      setIsOnline(true);
+      syncWithCloud();
+    };
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -258,6 +297,7 @@ export function App() {
     );
     const updated: Recipe = { ...recipe, ingredients: updatedIngredients, updatedAt: new Date().toISOString() };
     await offlineDb.recipes.put(updated);
+    pushRecipeToCloud(updated);
     setSelectedRecipe(updated);
     setEditingIngId(null);
     setSuggestInfo(null);
@@ -272,6 +312,7 @@ export function App() {
     );
     const updated: Recipe = { ...recipe, ingredients: updatedIngredients, updatedAt: new Date().toISOString() };
     await offlineDb.recipes.put(updated);
+    pushRecipeToCloud(updated);
     setSelectedRecipe(updated);
     await loadData();
   };
@@ -286,6 +327,7 @@ export function App() {
       updatedAt: new Date().toISOString(),
     };
     await offlineDb.recipes.put(updated);
+    pushRecipeToCloud(updated);
     setSelectedRecipe(updated);
     await loadData();
   };
@@ -304,6 +346,7 @@ export function App() {
       synced: false,
     };
     await offlineDb.photos.put(photo);
+    pushPhotoToCloud(photo);
     await loadData();
   };
 
@@ -399,12 +442,14 @@ export function App() {
       if (webImgTarget.kind === 'ingredient') {
         const dataUrl = await optimizeSquareIcon(blob, 128);
         setWebImgProgress((p) => ({ label: 'Speichere Zutaten-Bildchen…', pct: 95, seconds: p?.seconds ?? 0 }));
-        await offlineDb.ingredientIcons.put({
+        const iconObj = {
           key: webImgTarget.key,
           label: webImgTarget.label,
           dataUrl,
           createdAt: new Date().toISOString(),
-        });
+        };
+        await offlineDb.ingredientIcons.put(iconObj);
+        pushIngredientIconToCloud(iconObj);
       } else {
         const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(blob);
         setWebImgProgress((p) => ({ label: 'Speichere lokal…', pct: 95, seconds: p?.seconds ?? 0 }));
@@ -418,6 +463,7 @@ export function App() {
           synced: false,
         };
         await offlineDb.photos.put(photo);
+        pushPhotoToCloud(photo);
       }
       await loadData();
       setWebImgOpen(false);
@@ -474,6 +520,16 @@ export function App() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {cloudStatus.cloudEnabled && cloudStatus.pinValid && (
+              <button
+                onClick={syncWithCloud}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-[#A7C4B5] text-xs font-medium min-h-0"
+                title="Mit Cloud-Datenbank synchronisieren"
+              >
+                {syncingCloud ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{syncingCloud ? 'Sync…' : 'Cloud'}</span>
+              </button>
+            )}
             {batchState.running && (
               <button
                 onClick={() => setTab('import')}
@@ -498,6 +554,35 @@ export function App() {
       <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
         {tab === 'import' && (
           <div className="space-y-5">
+            {cloudStatus.cloudEnabled && cloudStatus.pinValid && recipes.length > 0 && (
+              <div className="bg-white rounded-2xl border border-[#DCE4DF] p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                <div className="text-sm">
+                  <strong className="text-[#1F4235]">Cloud-Datenbank verbunden:</strong>{' '}
+                  {cloudStatus.recipeCount ?? 0} Rezepte, {cloudStatus.photoCount ?? 0} Fotos online.
+                  {cloudUploadMsg && <p className="text-xs text-[#2F5D50] mt-1 font-medium">{cloudUploadMsg}</p>}
+                </div>
+                <button
+                  onClick={async () => {
+                    setCloudUploadMsg('Lade lokalen Bestand in die Cloud hoch…');
+                    await pushRecipesBatchToCloud(recipes, undefined, undefined, (done, total) => {
+                      setCloudUploadMsg(`Rezepte: ${done}/${total}…`);
+                    });
+                    for (let i = 0; i < photos.length; i++) {
+                      await pushPhotoToCloud(photos[i]);
+                      if ((i + 1) % 10 === 0) setCloudUploadMsg(`Fotos: ${i + 1}/${photos.length}…`);
+                    }
+                    for (const ic of ingredientIcons) {
+                      await pushIngredientIconToCloud(ic);
+                    }
+                    setCloudUploadMsg('Vollständiger lokaler Bestand in die Cloud hochgeladen!');
+                    await syncWithCloud();
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-[#1F4235] text-white text-xs font-bold min-h-0"
+                >
+                  Lokalen Stand in Cloud hochladen
+                </button>
+              </div>
+            )}
             <ImportWizard
               existingRecipes={recipes}
               onImportDone={() => {
@@ -552,6 +637,7 @@ export function App() {
             recipe={editingMode === 'edit' && selectedRecipe ? selectedRecipe : undefined}
             onSave={async (saved) => {
               await offlineDb.recipes.put(saved);
+              pushRecipeToCloud(saved);
               await loadData();
               setSelectedRecipe(saved);
               setServings(saved.servings ?? 4);
@@ -1222,6 +1308,7 @@ export function App() {
                   type="button"
                   onClick={async () => {
                     await offlineDb.ingredientIcons.delete(webImgTarget.key);
+                    deleteIngredientIconFromCloud(webImgTarget.key);
                     await loadData();
                     setWebImgOpen(false);
                   }}
@@ -1231,6 +1318,42 @@ export function App() {
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {cloudStatus.cloudEnabled && cloudStatus.pinRequired && !cloudStatus.pinValid && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2.5 text-[#1F4235]">
+              <Lock className="w-6 h-6" />
+              <h2 className="text-lg font-bold">Haushalts-PIN erforderlich</h2>
+            </div>
+            <p className="text-sm text-gray-600">
+              Bitte gib die gemeinsame Haushalts-PIN ein, um die Rezepte zu laden und zu bearbeiten.
+            </p>
+            <input
+              type="password"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  setSavedHouseholdPin(pinInput);
+                  syncWithCloud();
+                }
+              }}
+              placeholder="PIN eingeben..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-sm"
+            />
+            <button
+              onClick={() => {
+                setSavedHouseholdPin(pinInput);
+                syncWithCloud();
+              }}
+              className="w-full py-3 rounded-xl bg-[#1F4235] text-white font-bold text-sm"
+            >
+              Entsperren & Synchronisieren
+            </button>
           </div>
         </div>
       )}
