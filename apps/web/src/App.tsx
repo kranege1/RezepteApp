@@ -28,6 +28,7 @@ import { BatchIngredientIconImporter } from './components/BatchIngredientIconImp
 import { ImportWizard } from './components/ImportWizard';
 import { RecipeEditor } from './components/RecipeEditor';
 import { TimerBar } from './components/TimerBar';
+import { useBatchImageRunner } from './hooks/useBatchImageRunner';
 
 type Tab = 'recipes' | 'import' | 'export';
 
@@ -98,6 +99,8 @@ export function App() {
     }
     return map;
   }, [photos]);
+
+  const { batchState, startBatch, stopBatch } = useBatchImageRunner(loadData);
 
   const iconByIngKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -268,6 +271,20 @@ export function App() {
         : ing
     );
     const updated: Recipe = { ...recipe, ingredients: updatedIngredients, updatedAt: new Date().toISOString() };
+    await offlineDb.recipes.put(updated);
+    setSelectedRecipe(updated);
+    await loadData();
+  };
+
+  const setRecipeRating = async (recipe: Recipe, nextRating: number) => {
+    const finalRating = recipe.rating === nextRating ? undefined : nextRating;
+    const updated: Recipe = {
+      ...recipe,
+      rating: finalRating,
+      ratingAverage: finalRating,
+      ratingCount: finalRating ? 1 : 0,
+      updatedAt: new Date().toISOString(),
+    };
     await offlineDb.recipes.put(updated);
     setSelectedRecipe(updated);
     await loadData();
@@ -456,11 +473,25 @@ export function App() {
               </p>
             </div>
           </div>
-          {!isOnline && (
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 text-xs font-medium">
-              <WifiOff className="w-3.5 h-3.5" /> Offline
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {batchState.running && (
+              <button
+                onClick={() => setTab('import')}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-white text-xs font-semibold min-h-0"
+                title="Läuft im Hintergrund – antippen für Details"
+              >
+                <Globe className="w-3.5 h-3.5 animate-spin" />
+                <span>
+                  {batchState.processed}/{batchState.totalToProcess}
+                </span>
+              </button>
+            )}
+            {!isOnline && (
+              <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 text-xs font-medium">
+                <WifiOff className="w-3.5 h-3.5" /> Offline
+              </span>
+            )}
+          </div>
         </div>
       </header>
 
@@ -479,7 +510,9 @@ export function App() {
                 <BatchImageImporter
                   recipes={recipes}
                   existingPhotoRecipeIds={new Set(photos.map((p) => p.recipeId))}
-                  onBatchProgress={loadData}
+                  batchState={batchState}
+                  onStart={() => startBatch(recipes, new Set(photos.map((p) => p.recipeId)))}
+                  onStop={stopBatch}
                 />
                 <BatchIngredientIconImporter
                   recipes={recipes}
@@ -743,7 +776,39 @@ export function App() {
                   </a>
                 )}
               </div>
-              <h2 className="text-2xl font-bold text-[#1A241E]">{selectedRecipe.title}</h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-2xl font-bold text-[#1A241E]">{selectedRecipe.title}</h2>
+                <div className="flex items-center gap-1" role="group" aria-label="Bewertung">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = (selectedRecipe.rating ?? 0) >= star;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setRecipeRating(selectedRecipe, star)}
+                        className="p-1 rounded-lg hover:scale-110 transition-transform min-h-0"
+                        title={
+                          selectedRecipe.rating === star
+                            ? `Bewertung (${star} Sterne) zurücksetzen`
+                            : `${star} ${star === 1 ? 'Stern' : 'Sterne'} vergeben`
+                        }
+                        aria-label={`${star} ${star === 1 ? 'Stern' : 'Sterne'}`}
+                      >
+                        <svg viewBox="0 0 24 24" className="w-7 h-7">
+                          <polygon
+                            points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                            fill={active ? '#F59E0B' : 'none'}
+                            stroke={active ? '#D97706' : '#9CA3AF'}
+                            strokeWidth="1.8"
+                            strokeLinejoin="round"
+                            strokeDasharray={active ? undefined : '2.5 2'}
+                          />
+                        </svg>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Foto oder Kamera-Aufnahme */}
               <div className="relative rounded-2xl overflow-hidden bg-[#EEF3F0] border border-[#DCE4DF]">
