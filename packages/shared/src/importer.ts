@@ -211,6 +211,12 @@ export function parseIngredientsBlock(
       continue;
     }
 
+    // Move legacy cooking dates ("10.12.97", "00") and note lines ("Statt ... -> ...") to notes instead of ingredients
+    if (/^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(line) || /^\d{2}$/.test(line) || /^statt\s+/i.test(line) || /->|=>/.test(line)) {
+      tipLines.push(line);
+      continue;
+    }
+
     // Check header line like "Zutaten für 4 Portionen:(für 3 Stück)" or standalone "8 Portionen:" / "für 6 Personen"
     const portionsMatch = line.match(
       /^(?:zutaten\s+)?(?:für\s+)?(\d+(?:[.,]\d+)?)\s*(portionen?|personen?)\s*:?(.*)$/i

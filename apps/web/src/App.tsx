@@ -1120,29 +1120,31 @@ export function App() {
                 )}
               </div>
               <ul className="divide-y divide-gray-100">
-                {selectedRecipe.ingredients.map((ing) => {
-                  const base = selectedRecipe.servings || 4;
-                  const scaled =
-                    ing.quantity !== undefined ? Math.round(ing.quantity * (servings / base) * 100) / 100 : undefined;
-                  const isEditing = editingIngId === ing.id;
-                  const hasQty = scaled !== undefined || Boolean(ing.displayQuantity);
-                  const isMetaLine = !hasQty && isNonIngredientMetadata(ing.name);
-                  const ingIconUrl = isMetaLine ? undefined : iconByIngKey.get(normalizeIngredientKey(ing.name));
-                  return (
-                    <li
-                      key={ing.id}
-                      onContextMenu={(e) => {
-                        if (isMetaLine) return;
-                        e.preventDefault();
-                        openIngredientIconSearch(ing.name);
-                      }}
-                      onTouchStart={() => {
-                        if (isMetaLine) return;
-                        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-                        longPressTimerRef.current = setTimeout(() => {
+                {selectedRecipe.ingredients
+                  .filter((ing) => {
+                    const hasQty = ing.quantity !== undefined || Boolean(ing.displayQuantity);
+                    return hasQty || !isNonIngredientMetadata(ing.name);
+                  })
+                  .map((ing) => {
+                    const base = selectedRecipe.servings || 4;
+                    const scaled =
+                      ing.quantity !== undefined ? Math.round(ing.quantity * (servings / base) * 100) / 100 : undefined;
+                    const isEditing = editingIngId === ing.id;
+                    const hasQty = scaled !== undefined || Boolean(ing.displayQuantity);
+                    const ingIconUrl = iconByIngKey.get(normalizeIngredientKey(ing.name));
+                    return (
+                      <li
+                        key={ing.id}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
                           openIngredientIconSearch(ing.name);
-                        }, 550);
-                      }}
+                        }}
+                        onTouchStart={() => {
+                          if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                          longPressTimerRef.current = setTimeout(() => {
+                            openIngredientIconSearch(ing.name);
+                          }, 550);
+                        }}
                       onTouchEnd={() => {
                         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                       }}
@@ -1181,8 +1183,8 @@ export function App() {
                           {ing.isEnriched && '+ '}
                           {scaled !== undefined ? `${scaled} ${ing.unit ?? ''}` : ing.displayQuantity ?? ''}
                         </span>
-                        <span className={`flex-1 ${isMetaLine ? 'text-xs text-gray-500 italic' : ''}`}>{ing.name}</span>
-                        {!hasQty && !isEditing && !isMetaLine && (
+                        <span className="flex-1">{ing.name}</span>
+                        {!hasQty && !isEditing && (
                           <button
                             onClick={() => {
                               setEditingIngId(ing.id);
@@ -1293,12 +1295,26 @@ export function App() {
               </ol>
             </section>
 
-            {selectedRecipe.notes && (
-              <section className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm">
-                <strong className="block mb-1">Notizen / Tipp:</strong>
-                {selectedRecipe.notes}
-              </section>
-            )}
+            {(() => {
+              const metaLines = selectedRecipe.ingredients
+                .filter((ing) => ing.quantity === undefined && !ing.displayQuantity && isNonIngredientMetadata(ing.name))
+                .map((ing) => ing.name.trim());
+              const dateLines = metaLines.filter((l) => /^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(l) || /^\d{2}$/.test(l));
+              const noteLines = metaLines.filter((l) => !/^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(l) && !/^\d{2}$/.test(l));
+              if (!selectedRecipe.notes && metaLines.length === 0) return null;
+              return (
+                <section className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm space-y-1.5">
+                  <strong className="block">Notizen / Tipp:</strong>
+                  {selectedRecipe.notes && <div className="whitespace-pre-line">{selectedRecipe.notes}</div>}
+                  {noteLines.map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
+                  {dateLines.length > 0 && (
+                    <div className="text-xs text-amber-900/80">Gekocht am: {dateLines.join(', ')}</div>
+                  )}
+                </section>
+              );
+            })()}
           </article>
         )}
       </main>
