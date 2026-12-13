@@ -477,6 +477,100 @@ export function App() {
     await executeWebImageSearch(webImgQuery);
   };
 
+  const saveWebImageBlob = async (blob: Blob) => {
+    if (!webImgTarget) return;
+    setWebImgProgress((p) => ({ label: 'Verkleinere Bild & entferne Metadaten…', pct: 75, seconds: p?.seconds ?? 0 }));
+    if (webImgTarget.kind === 'ingredient') {
+      const dataUrl = await optimizeSquareIcon(blob, 128);
+      setWebImgProgress((p) => ({ label: 'Speichere Zutaten-Bildchen…', pct: 95, seconds: p?.seconds ?? 0 }));
+      const iconObj = {
+        key: webImgTarget.key,
+        label: webImgTarget.label,
+        dataUrl,
+        createdAt: new Date().toISOString(),
+      };
+      await offlineDb.ingredientIcons.put(iconObj);
+      pushIngredientIconToCloud(iconObj);
+    } else {
+      const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(blob);
+      setWebImgProgress((p) => ({ label: 'Speichere lokal…', pct: 95, seconds: p?.seconds ?? 0 }));
+      const photo: LocalPhoto = {
+        id: crypto.randomUUID(),
+        recipeId: webImgTarget.recipeId,
+        thumbDataUrl,
+        detailDataUrl,
+        sourceOrigin: 'web',
+        createdAt: new Date().toISOString(),
+        synced: false,
+      };
+      await offlineDb.photos.put(photo);
+      pushPhotoToCloud(photo);
+    }
+    await loadData();
+    setWebImgOpen(false);
+  };
+
+  const importPastedUrlOrData = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!/^https?:\/\/|^data:image\//i.test(trimmed)) {
+      setWebImgError('In der Zwischenablage wurde kein Bild oder gültiger Bild-Link gefunden.');
+      return;
+    }
+    webImgAbortRef.current?.abort();
+    const controller = new AbortController();
+    webImgAbortRef.current = controller;
+    setWebImgSavingId('clipboard');
+    setWebImgError(null);
+    const ticker = startProgressTicker('Lade eingefügtes Bild…', 35);
+    try {
+      const blob = trimmed.startsWith('data:image/')
+        ? await (await fetch(trimmed)).blob()
+        : await fetchImageAsBlob(trimmed, controller.signal);
+      await saveWebImageBlob(blob);
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        setWebImgError(`Eingefügtes Bild konnte nicht geladen werden: ${(err as Error).message}`);
+      }
+    } finally {
+      clearInterval(ticker);
+      setWebImgSavingId(null);
+      setWebImgProgress(null);
+    }
+  };
+
+  const pasteWebImageFromClipboard = async () => {
+    setWebImgError(null);
+    try {
+      if (navigator.clipboard && 'read' in navigator.clipboard) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            setWebImgSavingId('clipboard');
+            const ticker = startProgressTicker('Verarbeite kopiertes Bild…', 50);
+            try {
+              await saveWebImageBlob(blob);
+            } finally {
+              clearInterval(ticker);
+              setWebImgSavingId(null);
+              setWebImgProgress(null);
+            }
+            return;
+          }
+        }
+      }
+      if (navigator.clipboard?.readText) {
+        const text = await navigator.clipboard.readText();
+        await importPastedUrlOrData(text);
+        return;
+      }
+      setWebImgError('Bitte füge das Bild oder die Bild-URL mit Strg+V / Cmd+V direkt hier ein.');
+    } catch {
+      setWebImgError('Zwischenablage-Zugriff blockiert — nutze Strg+V / Cmd+V direkt in diesem Fenster.');
+    }
+  };
+
   const selectWebImage = async (candidate: WebImageCandidate) => {
     if (!webImgTarget) return;
     webImgAbortRef.current?.abort();
@@ -496,35 +590,7 @@ export function App() {
           throw primaryErr;
         }
       }
-      setWebImgProgress((p) => ({ label: 'Verkleinere Bild & entferne Metadaten…', pct: 75, seconds: p?.seconds ?? 0 }));
-      if (webImgTarget.kind === 'ingredient') {
-        const dataUrl = await optimizeSquareIcon(blob, 128);
-        setWebImgProgress((p) => ({ label: 'Speichere Zutaten-Bildchen…', pct: 95, seconds: p?.seconds ?? 0 }));
-        const iconObj = {
-          key: webImgTarget.key,
-          label: webImgTarget.label,
-          dataUrl,
-          createdAt: new Date().toISOString(),
-        };
-        await offlineDb.ingredientIcons.put(iconObj);
-        pushIngredientIconToCloud(iconObj);
-      } else {
-        const { thumbDataUrl, detailDataUrl } = await optimizeImageFile(blob);
-        setWebImgProgress((p) => ({ label: 'Speichere lokal…', pct: 95, seconds: p?.seconds ?? 0 }));
-        const photo: LocalPhoto = {
-          id: crypto.randomUUID(),
-          recipeId: webImgTarget.recipeId,
-          thumbDataUrl,
-          detailDataUrl,
-          sourceOrigin: 'web',
-          createdAt: new Date().toISOString(),
-          synced: false,
-        };
-        await offlineDb.photos.put(photo);
-        pushPhotoToCloud(photo);
-      }
-      await loadData();
-      setWebImgOpen(false);
+      await saveWebImageBlob(blob);
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         setWebImgError(`Bild konnte nicht gespeichert werden: ${(err as Error).message}`);
@@ -1368,7 +1434,34 @@ export function App() {
       </nav>
 
       {webImgOpen && selectedRecipe && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
+          onPaste={async (e) => {
+            const items = Array.from(e.clipboardData?.items ?? []);
+            const imgItem = items.find((it) => it.type.startsWith('image/'));
+            if (imgItem) {
+              e.preventDefault();
+              const file = imgItem.getAsFile();
+              if (file) {
+                setWebImgSavingId('clipboard');
+                const ticker = startProgressTicker('Verarbeite eingefügtes Bild…', 50);
+                try {
+                  await saveWebImageBlob(file);
+                } finally {
+                  clearInterval(ticker);
+                  setWebImgSavingId(null);
+                  setWebImgProgress(null);
+                }
+              }
+              return;
+            }
+            const text = e.clipboardData?.getData('text') || '';
+            if (/^https?:\/\/|^data:image\//i.test(text.trim())) {
+              e.preventDefault();
+              await importPastedUrlOrData(text);
+            }
+          }}
+        >
           <div className="bg-white w-full max-w-2xl rounded-t-2xl sm:rounded-2xl p-5 max-h-[88vh] overflow-y-auto space-y-4 shadow-xl">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold text-[#1A241E]">
@@ -1403,6 +1496,25 @@ export function App() {
                 className="px-4 py-2.5 rounded-xl bg-[#1F4235] text-white font-semibold text-sm"
               >
                 Suchen
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <a
+                href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(webImgQuery.trim() || selectedRecipe.title)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-[#EEF3F0] text-[#1F4235] border border-[#C8D7CE] font-semibold hover:bg-[#E1EBE5]"
+              >
+                Google Bilder ↗
+              </a>
+              <button
+                type="button"
+                onClick={pasteWebImageFromClipboard}
+                disabled={webImgSavingId !== null}
+                className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 font-semibold hover:bg-blue-100 disabled:opacity-50"
+              >
+                📋 Bild / Link einfügen (Cmd/Strg+V)
               </button>
             </div>
 

@@ -16,6 +16,8 @@ import {
 type Env = {
   DATABASE_URL?: string;
   HOUSEHOLD_PIN?: string;
+  PIXABAY_API_KEY?: string;
+  PEXELS_API_KEY?: string;
   MEDIA_BUCKET?: R2Bucket;
 };
 
@@ -512,7 +514,65 @@ app.get('/api/images/search', async (c) => {
       }
     }
   } catch {
-    // Fallback to Openverse
+    // Fallback to Pixabay / Pexels / Openverse
+  }
+  if (c.env.PIXABAY_API_KEY) {
+    try {
+      const pxRes = await fetch(
+        `https://pixabay.com/api/?key=${encodeURIComponent(c.env.PIXABAY_API_KEY)}&q=${encodeURIComponent(
+          q
+        )}&image_type=photo&lang=de&per_page=${Math.max(5, limit)}&safesearch=true`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (pxRes.ok) {
+        const data = (await pxRes.json()) as {
+          hits?: Array<{ id: number; tags?: string; webformatURL?: string; largeImageURL?: string; pageURL?: string }>;
+        };
+        const results = (data.hits ?? []).slice(0, limit).map((r) => ({
+          id: `px-${r.id}`,
+          title: r.tags || q,
+          thumbUrl: r.webformatURL || r.largeImageURL || '',
+          fullUrl: r.largeImageURL || r.webformatURL || '',
+          sourceName: 'Pixabay',
+          sourceUrl: r.pageURL,
+        }));
+        if (results.length > 0) return c.json({ results });
+      }
+    } catch {
+      // Fallback to Pexels / Openverse
+    }
+  }
+  if (c.env.PEXELS_API_KEY) {
+    try {
+      const peRes = await fetch(
+        `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&per_page=${Math.max(5, limit)}&locale=de-DE`,
+        {
+          headers: { Authorization: c.env.PEXELS_API_KEY },
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      if (peRes.ok) {
+        const data = (await peRes.json()) as {
+          photos?: Array<{
+            id: number;
+            alt?: string;
+            url?: string;
+            src?: { medium?: string; large?: string; original?: string };
+          }>;
+        };
+        const results = (data.photos ?? []).slice(0, limit).map((r) => ({
+          id: `pe-${r.id}`,
+          title: r.alt || q,
+          thumbUrl: r.src?.medium || r.src?.large || '',
+          fullUrl: r.src?.large || r.src?.original || r.src?.medium || '',
+          sourceName: 'Pexels',
+          sourceUrl: r.url,
+        }));
+        if (results.length > 0) return c.json({ results });
+      }
+    } catch {
+      // Fallback to Openverse
+    }
   }
   try {
     const ovRes = await fetch(
