@@ -83,6 +83,39 @@ export async function searchWikipediaIngredientImage(
   return null;
 }
 
+async function fetchApiImages(query: string, limit: number, signal?: AbortSignal): Promise<WebImageCandidate[]> {
+  try {
+    const res = await fetch(`/api/images/search?q=${encodeURIComponent(query)}&limit=${limit}`, {
+      signal: signal ?? AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { results?: WebImageCandidate[] };
+      if (data.results && data.results.length > 0) {
+        return data.results.slice(0, limit);
+      }
+    }
+  } catch (err) {
+    if ((err as Error).name === 'AbortError' && signal?.aborted) throw err;
+  }
+  return [];
+}
+
+async function suggestWikipediaSpelling(query: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const url = `https://de.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+      query
+    )}&srinfo=suggestion&srlimit=1&format=json&origin=*`;
+    const res = await fetch(url, { signal: signal ?? AbortSignal.timeout(4000) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      query?: { searchinfo?: { suggestion?: string }; search?: Array<{ title?: string }> };
+    };
+    return data.query?.searchinfo?.suggestion || data.query?.search?.[0]?.title || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function searchWebImagesForDish(
   query: string,
   options?: { signal?: AbortSignal; limit?: number; onStage?: (stage: string, pct: number) => void }
@@ -92,24 +125,36 @@ export async function searchWebImagesForDish(
   const limit = options?.limit ?? 3;
 
   options?.onStage?.('Durchsuche Web-Bildquellen…', 30);
-  try {
-    const res = await fetch(`/api/images/search?q=${encodeURIComponent(cleanQuery)}&limit=${limit}`, {
-      signal: options?.signal ?? AbortSignal.timeout(8000),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { results?: WebImageCandidate[] };
-      if (data.results && data.results.length > 0) {
-        options?.onStage?.('Bilder gefunden', 100);
-        return data.results.slice(0, limit);
-      }
-    }
-  } catch (err) {
-    if ((err as Error).name === 'AbortError' && options?.signal?.aborted) throw err;
-    // Fallback below if API route is unavailable or timed out
+  const direct = await fetchApiImages(cleanQuery, limit, options?.signal);
+  if (direct.length > 0) {
+    options?.onStage?.('Bilder gefunden', 100);
+    return direct;
   }
 
-  options?.onStage?.('Suche bei Wikimedia Commons…', 65);
-  const fallback = await searchWikimediaFallback(cleanQuery, options?.signal);
+  // Tippfehler-Korrektur: 3+ gleiche Buchstaben hintereinander auf 2 reduzieren (z. B. "Vanilleeeis" -> "Vanilleeis")
+  const collapsed = cleanQuery.replace(/([a-zäöüß])\1{2,}/gi, '$1$1');
+  if (collapsed !== cleanQuery) {
+    options?.onStage?.(`Suche nach „${collapsed}“…`, 50);
+    const collapsedHits = await fetchApiImages(collapsed, limit, options?.signal);
+    if (collapsedHits.length > 0) {
+      options?.onStage?.('Bilder gefunden', 100);
+      return collapsedHits;
+    }
+  }
+
+  // Wikipedia-Rechtschreibvorschlag als weiterer Fallback
+  const suggestion = await suggestWikipediaSpelling(collapsed, options?.signal);
+  if (suggestion && suggestion.toLowerCase() !== cleanQuery.toLowerCase()) {
+    options?.onStage?.(`Suche nach „${suggestion}“…`, 70);
+    const suggestedHits = await fetchApiImages(suggestion, limit, options?.signal);
+    if (suggestedHits.length > 0) {
+      options?.onStage?.('Bilder gefunden', 100);
+      return suggestedHits;
+    }
+  }
+
+  options?.onStage?.('Suche bei Wikimedia Commons…', 85);
+  const fallback = await searchWikimediaFallback(suggestion || collapsed, options?.signal);
   options?.onStage?.('Abgeschlossen', 100);
   return fallback;
 }
