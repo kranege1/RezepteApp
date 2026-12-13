@@ -346,47 +346,35 @@ app.post('/api/import/commit', async (c) => {
   let updated = 0;
   let skipped = 0;
 
-  for (const r of body.recipes) {
-    const [existing] = await db.select().from(schema.recipes).where(eq(schema.recipes.id, r.id));
-
-    if (!existing) {
+    for (const r of body.recipes) {
+      const safeCreated = Number.isNaN(Date.parse(r.createdAt)) ? new Date() : new Date(r.createdAt);
+      const safeUpdated = Number.isNaN(Date.parse(r.updatedAt)) ? new Date() : new Date(r.updatedAt);
       await db
         .insert(schema.recipes)
         .values({
           ...(r as unknown as typeof schema.recipes.$inferInsert),
-          createdAt: new Date(r.createdAt),
-          updatedAt: new Date(r.updatedAt),
+          createdAt: safeCreated,
+          updatedAt: safeUpdated,
         })
-        .onConflictDoNothing();
+        .onConflictDoUpdate({
+          target: schema.recipes.id,
+          set: {
+            title: r.title,
+            categoryId: r.categoryId,
+            status: r.status,
+            servings: r.servings ?? null,
+            yieldText: r.yieldText ?? null,
+            ingredients: r.ingredients,
+            steps: r.steps,
+            notes: r.notes ?? null,
+            rating: r.rating ?? null,
+            contentHash: r.contentHash,
+            version: r.version ?? 1,
+            updatedAt: safeUpdated,
+          },
+        });
       inserted++;
-    } else if (existing.contentHash !== r.contentHash) {
-      const decision = body.conflictDecisions?.[r.id] ?? 'update';
-      if (decision === 'skip') {
-        skipped++;
-        continue;
-      }
-      await db
-        .update(schema.recipes)
-        .set({
-          title: r.title,
-          categoryId: r.categoryId,
-          status: r.status,
-          servings: r.servings ?? null,
-          yieldText: r.yieldText ?? null,
-          ingredients: r.ingredients,
-          steps: r.steps,
-          notes: r.notes ?? null,
-          rating: r.rating ?? null,
-          contentHash: r.contentHash,
-          version: existing.version + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.recipes.id, existing.id));
-      updated++;
-    } else {
-      skipped++;
     }
-  }
 
   if (body.fileName && body.fileHash) {
     await db.insert(schema.importRuns).values({

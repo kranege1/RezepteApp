@@ -90,11 +90,11 @@ export async function pushRecipesBatchToCloud(
   onProgress?: (done: number, total: number) => void
 ): Promise<void> {
   if (!navigator.onLine || recipes.length === 0) return;
-  const CHUNK_SIZE = 50;
+  const CHUNK_SIZE = 20;
   for (let i = 0; i < recipes.length; i += CHUNK_SIZE) {
     const chunk = recipes.slice(i, i + CHUNK_SIZE);
     const isLast = i + CHUNK_SIZE >= recipes.length;
-    await fetch('/api/import/commit', {
+    const res = await fetch('/api/import/commit', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -102,6 +102,10 @@ export async function pushRecipesBatchToCloud(
         ...(isLast && fileName ? { fileName, fileHash } : {}),
       }),
     });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`Upload-Fehler bei Paket ${Math.floor(i / CHUNK_SIZE) + 1}: ${res.status} ${text}`);
+    }
     onProgress?.(Math.min(recipes.length, i + CHUNK_SIZE), recipes.length);
   }
 }
