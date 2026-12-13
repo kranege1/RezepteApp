@@ -9,9 +9,10 @@ export interface WebImageCandidate {
 }
 
 async function searchWikimediaFallback(query: string, signal?: AbortSignal): Promise<WebImageCandidate[]> {
+  // Nur nach Dateinamen suchen (intitle:), damit keine zufälligen Personen/TV-Show-Beschreibungen (z. B. "Johannes B. Kerner") erscheinen
   const endpoint = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(
-    query
-  )}&gsrlimit=6&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=600&format=json&origin=*`;
+    `intitle:${query}`
+  )}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=600&format=json&origin=*`;
   const res = await fetch(endpoint, { signal: signal ?? AbortSignal.timeout(6000) });
   if (!res.ok) return [];
   const data = (await res.json()) as {
@@ -38,6 +39,7 @@ async function searchWikimediaFallback(query: string, signal?: AbortSignal): Pro
     const info = p.imageinfo?.[0];
     if (!info || !info.mime?.startsWith('image/')) continue;
     if (info.mime.includes('svg')) continue;
+    if (/\b(award|portrait|logo|map|flag|wappen|icon|screenshot)\b/i.test(p.title)) continue;
     results.push({
       id: String(p.pageid),
       title: p.title.replace(/^File:/, '').replace(/\.[^.]+$/, ''),
@@ -116,6 +118,19 @@ async function suggestWikipediaSpelling(query: string, signal?: AbortSignal): Pr
   }
 }
 
+const CULINARY_EN_FALLBACKS: Record<string, string> = {
+  rehfilet: 'venison meat',
+  rehrücken: 'venison roast',
+  rehfleisch: 'venison meat',
+  wildfleisch: 'venison meat',
+  hirschfleisch: 'venison meat',
+  schweinefilet: 'pork tenderloin',
+  rinderfilet: 'beef tenderloin',
+  hühnerfilet: 'chicken breast',
+  putenfilet: 'turkey breast',
+  lachsfilet: 'salmon fillet',
+};
+
 export async function searchWebImagesForDish(
   query: string,
   options?: { signal?: AbortSignal; limit?: number; onStage?: (stage: string, pct: number) => void }
@@ -139,6 +154,17 @@ export async function searchWebImagesForDish(
     if (collapsedHits.length > 0) {
       options?.onStage?.('Bilder gefunden', 100);
       return collapsedHits;
+    }
+  }
+
+  // Englischer Küchen-Fallback für spezielle deutsche Begriffe (z. B. Rehfilet -> venison meat)
+  const enFallback = CULINARY_EN_FALLBACKS[collapsed.toLowerCase()];
+  if (enFallback) {
+    options?.onStage?.(`Suche nach „${enFallback}“…`, 65);
+    const enHits = await fetchApiImages(enFallback, limit, options?.signal);
+    if (enHits.length > 0) {
+      options?.onStage?.('Bilder gefunden', 100);
+      return enHits;
     }
   }
 
