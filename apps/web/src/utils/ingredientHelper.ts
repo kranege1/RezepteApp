@@ -145,13 +145,41 @@ const GENERIC_STAPLES = new Set([
   'vanillezucker',
   'backpulver',
   'puderzucker',
+  'pfefferkörner',
+  'pimentbeeren',
+  'wacholderbeeren',
+  'zimt',
+  'muskat',
+  'muskatnuss',
+  'nelken',
+  'gewürznelken',
+  'lorbeer',
+  'lorbeerblatt',
+  'kümmel',
+  'kreuzkümmel',
+  'paprikapulver',
+  'curry',
+  'currypulver',
+  'majoran',
+]);
+
+const TITLE_STOPWORDS = new Set([
+  'aus', 'dem', 'der', 'die', 'das', 'und', 'mit', 'im', 'in', 'vom', 'von', 'für', 'auf', 'an', 'am', 'zum', 'zur', 'nach', 'oder', 'wie', 'bei',
 ]);
 
 /**
- * Baut aus Rezepttitel + bis zu 3 charakteristischen Hauptzutaten eine präzisere Bild-Suchanfrage
+ * Baut aus Rezepttitel (+ bis zu 2 Hauptzutaten bei kurzen Titeln) eine präzise, kompakte Bild-Suchanfrage
  * (ohne personenbezogene Daten gemäß URS NFR-13).
  */
 export function buildRecipeImageSearchQuery(recipe: Recipe): string {
+  const cleanTitle = recipe.title.trim();
+  const meaningfulTitleWords = cleanTitle
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !TITLE_STOPWORDS.has(w));
+  if (meaningfulTitleWords.length >= 3) {
+    return cleanTitle;
+  }
   const titleLower = recipe.title.toLowerCase();
   const candidates: string[] = [];
   const fallbackCandidates: string[] = [];
@@ -170,6 +198,6 @@ export function buildRecipeImageSearchQuery(recipe: Recipe): string {
     if (candidates.length >= 3) break;
   }
 
-  const chosen = [...candidates, ...fallbackCandidates].slice(0, 3);
-  return [recipe.title.trim(), ...chosen].join(' ').trim();
+  const chosen = [...candidates, ...fallbackCandidates].slice(0, 2);
+  return [cleanTitle, ...chosen].join(' ').trim();
 }

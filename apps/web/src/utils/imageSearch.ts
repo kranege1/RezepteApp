@@ -88,7 +88,7 @@ export async function searchWikipediaIngredientImage(
 async function fetchApiImages(query: string, limit: number, signal?: AbortSignal): Promise<WebImageCandidate[]> {
   try {
     const res = await fetch(`/api/images/search?q=${encodeURIComponent(query)}&limit=${limit}`, {
-      signal: signal ?? AbortSignal.timeout(8000),
+      signal: signal ?? AbortSignal.timeout(4500),
     });
     if (res.ok) {
       const data = (await res.json()) as { results?: WebImageCandidate[] };
@@ -107,7 +107,7 @@ async function suggestWikipediaSpelling(query: string, signal?: AbortSignal): Pr
     const url = `https://de.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
       query
     )}&srinfo=suggestion&srlimit=1&format=json&origin=*`;
-    const res = await fetch(url, { signal: signal ?? AbortSignal.timeout(4000) });
+    const res = await fetch(url, { signal: signal ?? AbortSignal.timeout(2500) });
     if (!res.ok) return null;
     const data = (await res.json()) as {
       query?: { searchinfo?: { suggestion?: string }; search?: Array<{ title?: string }> };
@@ -168,31 +168,36 @@ export async function searchWebImagesForDish(
     }
   }
 
-  // Wikipedia-Rechtschreibvorschlag als weiterer Fallback
-  const suggestion = await suggestWikipediaSpelling(collapsed, options?.signal);
-  if (suggestion && suggestion.toLowerCase() !== cleanQuery.toLowerCase()) {
-    options?.onStage?.(`Suche nach „${suggestion}“…`, 70);
-    const suggestedHits = await fetchApiImages(suggestion, limit, options?.signal);
-    if (suggestedHits.length > 0) {
-      options?.onStage?.('Bilder gefunden', 100);
-      return suggestedHits;
-    }
-  }
-
-  // Mehrwort-Fallback: falls 3+ Wörter nichts liefern, mit den ersten 2 Wörtern suchen
   const words = collapsed.split(/\s+/).filter(Boolean);
+
+  // Mehrwort-Fallback: die 2 längsten sinntragenden Wörter (ohne Füllwörter wie "aus", "dem", "und")
   if (words.length >= 3) {
-    const shorter = words.slice(0, 2).join(' ');
-    options?.onStage?.(`Suche nach „${shorter}“…`, 80);
-    const shorterHits = await fetchApiImages(shorter, limit, options?.signal);
-    if (shorterHits.length > 0) {
-      options?.onStage?.('Bilder gefunden', 100);
-      return shorterHits;
+    const stop = new Set(['aus', 'dem', 'der', 'die', 'das', 'und', 'mit', 'im', 'in', 'vom', 'von', 'für', 'auf', 'an', 'am', 'zum', 'zur', 'nach', 'oder']);
+    const keywords = words.filter((w) => w.length >= 3 && !stop.has(w.toLowerCase()));
+    const topTwo = (keywords.length >= 2 ? keywords.slice(0, 2) : words.slice(0, 2)).join(' ');
+    if (topTwo && topTwo.toLowerCase() !== collapsed.toLowerCase()) {
+      options?.onStage?.(`Suche nach „${topTwo}“…`, 65);
+      const shorterHits = await fetchApiImages(topTwo, limit, options?.signal);
+      if (shorterHits.length > 0) {
+        options?.onStage?.('Bilder gefunden', 100);
+        return shorterHits;
+      }
+    }
+  } else {
+    // Wikipedia-Rechtschreibvorschlag nur bei kurzen Suchbegriffen (1-2 Wörter)
+    const suggestion = await suggestWikipediaSpelling(collapsed, options?.signal);
+    if (suggestion && suggestion.toLowerCase() !== cleanQuery.toLowerCase()) {
+      options?.onStage?.(`Suche nach „${suggestion}“…`, 70);
+      const suggestedHits = await fetchApiImages(suggestion, limit, options?.signal);
+      if (suggestedHits.length > 0) {
+        options?.onStage?.('Bilder gefunden', 100);
+        return suggestedHits;
+      }
     }
   }
 
   options?.onStage?.('Suche bei Wikimedia Commons…', 90);
-  const fallback = await searchWikimediaFallback(suggestion || collapsed, options?.signal);
+  const fallback = await searchWikimediaFallback(collapsed, options?.signal);
   options?.onStage?.('Abgeschlossen', 100);
   return fallback;
 }
