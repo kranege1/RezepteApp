@@ -157,7 +157,10 @@ export function App() {
   const photoByRecipeId = useMemo(() => {
     const map = new Map<string, LocalPhoto>();
     for (const p of photos) {
-      if (!map.has(p.recipeId)) map.set(p.recipeId, p);
+      const existing = map.get(p.recipeId);
+      if (!existing || p.createdAt >= existing.createdAt) {
+        map.set(p.recipeId, p);
+      }
     }
     return map;
   }, [photos]);
@@ -403,6 +406,7 @@ export function App() {
       createdAt: new Date().toISOString(),
       synced: false,
     };
+    await offlineDb.photos.where('recipeId').equals(recipeId).delete();
     await offlineDb.photos.put(photo);
     pushPhotoToCloud(photo);
     await loadData();
@@ -577,6 +581,7 @@ export function App() {
         createdAt: new Date().toISOString(),
         synced: false,
       };
+      await offlineDb.photos.where('recipeId').equals(webImgTarget.recipeId).delete();
       await offlineDb.photos.put(photo);
       pushPhotoToCloud(photo);
     }

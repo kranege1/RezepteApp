@@ -330,6 +330,7 @@ app.put('/api/photos', async (c) => {
     createdAt: string;
   }>();
 
+  await sql`DELETE FROM cloud_photos WHERE recipe_id = ${p.recipeId} AND id <> ${p.id}`;
   await sql`
     INSERT INTO cloud_photos (id, recipe_id, thumb_data_url, detail_data_url, source_origin, created_at)
     VALUES (${p.id}, ${p.recipeId}, ${p.thumbDataUrl}, ${p.detailDataUrl}, ${p.sourceOrigin ?? null}, ${p.createdAt})
