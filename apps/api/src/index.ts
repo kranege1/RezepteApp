@@ -610,6 +610,103 @@ app.get('/api/images/search', async (c) => {
       if (results.length > 0) return c.json({ results, provider: 'Openverse', tried });
     }
   } catch {
+    // Fallback to Wikipedia / TheMealDB / Open Food Facts
+  }
+  tried.push('Wikipedia (DE)');
+  try {
+    const wikiRes = await fetch(
+      `https://de.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+        q
+      )}&redirects=1&prop=pageimages&pithumbsize=600&format=json`,
+      {
+        headers: { 'User-Agent': 'RezeptbuchApp/1.0' },
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    if (wikiRes.ok) {
+      const data = (await wikiRes.json()) as {
+        query?: { pages?: Record<string, { pageid?: number; title?: string; thumbnail?: { source?: string } }> };
+      };
+      const results = Object.values(data.query?.pages ?? {})
+        .filter((p) => p.thumbnail?.source && !p.thumbnail.source.endsWith('.svg'))
+        .slice(0, limit)
+        .map((p) => ({
+          id: `wiki-${p.pageid ?? q}`,
+          title: p.title || q,
+          thumbUrl: p.thumbnail!.source!,
+          fullUrl: p.thumbnail!.source!,
+          sourceName: 'Wikipedia (DE)',
+          sourceUrl: p.title ? `https://de.wikipedia.org/wiki/${encodeURIComponent(p.title)}` : undefined,
+        }));
+      if (results.length > 0) return c.json({ results, provider: 'Wikipedia (DE)', tried });
+    }
+  } catch {
+    // Fallback to TheMealDB
+  }
+  tried.push('TheMealDB');
+  try {
+    const mealRes = await fetch(
+      `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(q)}`,
+      { signal: AbortSignal.timeout(4000) }
+    );
+    if (mealRes.ok) {
+      const data = (await mealRes.json()) as {
+        meals?: Array<{ idMeal: string; strMeal: string; strMealThumb?: string; strSource?: string }> | null;
+      };
+      const results = (data.meals ?? [])
+        .filter((m) => Boolean(m.strMealThumb))
+        .slice(0, limit)
+        .map((m) => ({
+          id: `meal-${m.idMeal}`,
+          title: m.strMeal || q,
+          thumbUrl: m.strMealThumb!,
+          fullUrl: m.strMealThumb!,
+          sourceName: 'TheMealDB',
+          sourceUrl: m.strSource || undefined,
+        }));
+      if (results.length > 0) return c.json({ results, provider: 'TheMealDB', tried });
+    }
+  } catch {
+    // Fallback to Open Food Facts
+  }
+  tried.push('Open Food Facts');
+  try {
+    const offRes = await fetch(
+      `https://de.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
+        q
+      )}&search_simple=1&action=process&json=1&page_size=${Math.max(
+        5,
+        limit
+      )}&fields=code,product_name,image_front_url,image_front_small_url,url`,
+      {
+        headers: { 'User-Agent': 'RezeptbuchApp/1.0' },
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (offRes.ok) {
+      const data = (await offRes.json()) as {
+        products?: Array<{
+          code?: string;
+          product_name?: string;
+          image_front_url?: string;
+          image_front_small_url?: string;
+          url?: string;
+        }>;
+      };
+      const results = (data.products ?? [])
+        .filter((p) => Boolean(p.image_front_url || p.image_front_small_url))
+        .slice(0, limit)
+        .map((p, idx) => ({
+          id: `off-${p.code || idx}`,
+          title: p.product_name || q,
+          thumbUrl: p.image_front_small_url || p.image_front_url || '',
+          fullUrl: p.image_front_url || p.image_front_small_url || '',
+          sourceName: 'Open Food Facts',
+          sourceUrl: p.url,
+        }));
+      if (results.length > 0) return c.json({ results, provider: 'Open Food Facts', tried });
+    }
+  } catch {
     // ignore
   }
   return c.json({ results: [], tried });

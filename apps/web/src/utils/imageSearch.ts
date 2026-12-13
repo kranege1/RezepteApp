@@ -145,7 +145,10 @@ export async function searchWebImagesForDish(
   if (!cleanQuery) return [];
   const limit = options?.limit ?? 3;
 
-  options?.onStage?.(`Suche „${cleanQuery}“ (DuckDuckGo → Pixabay → Pexels → Openverse)…`, 25);
+  options?.onStage?.(
+    `Suche „${cleanQuery}“ (DuckDuckGo → Openverse → Wikipedia → TheMealDB → Open Food Facts)…`,
+    25
+  );
   const direct = await fetchApiImages(cleanQuery, limit, options?.signal);
   if (direct.results.length > 0) {
     options?.onStage?.(`Gefunden bei ${direct.provider ?? 'Web-Suche'}`, 100);
@@ -155,7 +158,7 @@ export async function searchWebImagesForDish(
   // Tippfehler-Korrektur: 3+ gleiche Buchstaben hintereinander auf 2 reduzieren (z. B. "Vanilleeeis" -> "Vanilleeis")
   const collapsed = cleanQuery.replace(/([a-zäöüß])\1{2,}/gi, '$1$1');
   if (collapsed !== cleanQuery) {
-    options?.onStage?.(`Tippfehler-Korrektur „${collapsed}“ (DuckDuckGo → Pixabay → Pexels → Openverse)…`, 45);
+    options?.onStage?.(`Tippfehler-Korrektur „${collapsed}“ (Web-Bildquellen)…`, 45);
     const collapsedHits = await fetchApiImages(collapsed, limit, options?.signal);
     if (collapsedHits.results.length > 0) {
       options?.onStage?.(`Gefunden bei ${collapsedHits.provider ?? 'Web-Suche'}`, 100);
