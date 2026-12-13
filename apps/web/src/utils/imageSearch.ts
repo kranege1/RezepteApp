@@ -183,6 +183,14 @@ export async function searchWebImagesForDish(
         return shorterHits;
       }
     }
+    if (words[0].length >= 8) {
+      options?.onStage?.(`Suche nach „${words[0]}“…`, 80);
+      const singleHits = await fetchApiImages(words[0], limit, options?.signal);
+      if (singleHits.length > 0) {
+        options?.onStage?.('Bilder gefunden', 100);
+        return singleHits;
+      }
+    }
   } else {
     // Wikipedia-Rechtschreibvorschlag nur bei kurzen Suchbegriffen (1-2 Wörter)
     const suggestion = await suggestWikipediaSpelling(collapsed, options?.signal);

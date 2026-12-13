@@ -62,8 +62,10 @@ export function normalizeIngredientKey(rawName: string): string {
       /^(?:dag|kg|ml|el|tl|stk|stück|pck|pkg|packung|prise|pr\.?|msp\.?|messerspitze|tasse|tassen|würfel|becher|dose|dosen|liter|l|g|p|zehe|zehen|scheibe|scheiben|bund|zweig|zweige|gestr\.?\s*tl|gestr\.?\s*el)\.?\s+/i,
       ''
     )
+    .replace(/\b(?:ca\.?|etwa|circa)\s*\d+(?:[.,/]\d+)?/gi, ' ')
+    .replace(/\b\d+(?:[.,/]\d+)?\b/g, ' ')
     .replace(
-      /\b(für die form|für das blech|nach geschmack|zum bestreuen|zum garnieren|zum braten|zum backen|zum wälzen|zum|zur|in scheiben|in würfel|in ringe|in streifen|in|frisch|frische|frischer|frisches|fein|grob|gehackt|gehackte|gerieben|geriebene|gesiebt|gesiebte|lauwarm|lauwarme|lauwarmes|warm|warme|warmes|kalt|kalte|kaltes|weich|weiche|weiches|geschmolzen|zerlassen|zerlassene|erweicht|erweichte|passiert|passierten|tk|tiefgekühlt|etwas|optional|klein|kleine|kleiner|kleines|groß|große|großer|großes|mittelgroß|mittelgroße|glatt|glattes|griffig|griffiges|universal|gestrichen|gehäuft|rot|rote|roter|rotes|weiß|weiße|weißer|weißes|grün|grüne|grüner|grünes|gelb|gelbe|gelber|gelbes|schwarz|schwarze|schwarzer|schwarzes)\b/gi,
+      /\b(für die form|für das blech|nach geschmack|zum bestreuen|zum garnieren|zum braten|zum backen|zum wälzen|zum|zur|in scheiben|in würfel|in ringe|in streifen|in|frisch|frische|frischer|frisches|fein|grob|gehackt|gehackte|gerieben|geriebene|gesiebt|gesiebte|lauwarm|lauwarme|lauwarmes|warm|warme|warmes|kalt|kalte|kaltes|weich|weiche|weiches|geschmolzen|zerlassen|zerlassene|erweicht|erweichte|passiert|passierten|tk|tiefgekühlt|etwas|optional|klein|kleine|kleiner|kleines|groß|große|großer|großes|mittelgroß|mittelgroße|glatt|glattes|griffig|griffiges|universal|gestrichen|gehäuft|dunkel|dunkle|dunkler|dunkles|hell|helle|heller|helles|gemischt|gemischte|bunt|bunte|rot|rote|roter|rotes|weiß|weiße|weißer|weißes|grün|grüne|grüner|grünes|gelb|gelbe|gelber|gelbes|schwarz|schwarze|schwarzer|schwarzes)\b/gi,
       ' '
     )
     .replace(/\s+(?:in|zum|zur|mit|von|für|und|oder)$/gi, '')
@@ -177,27 +179,28 @@ export function buildRecipeImageSearchQuery(recipe: Recipe): string {
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !TITLE_STOPWORDS.has(w));
-  if (meaningfulTitleWords.length >= 3) {
+  if (meaningfulTitleWords.length >= 2 || (meaningfulTitleWords.length === 1 && meaningfulTitleWords[0].length >= 10)) {
     return cleanTitle;
   }
-  const titleLower = recipe.title.toLowerCase();
+  const titleLower = cleanTitle.toLowerCase();
   const candidates: string[] = [];
   const fallbackCandidates: string[] = [];
 
   for (const ing of recipe.ingredients) {
     if (isNonIngredientMetadata(ing.name)) continue;
     const key = normalizeIngredientKey(ing.name);
-    if (key.length < 3 || isNonIngredientMetadata(key)) continue;
-    if (titleLower.includes(key)) continue;
+    const firstWord = key.split(' ')[0] ?? '';
+    if (firstWord.length < 3 || isNonIngredientMetadata(key) || /\d/.test(key)) continue;
+    if (titleLower.includes(firstWord)) continue;
 
-    if (GENERIC_STAPLES.has(key)) {
-      if (!fallbackCandidates.includes(key)) fallbackCandidates.push(key);
-    } else if (!candidates.includes(key)) {
-      candidates.push(key);
+    if (GENERIC_STAPLES.has(firstWord)) {
+      if (!fallbackCandidates.includes(firstWord)) fallbackCandidates.push(firstWord);
+    } else if (!candidates.includes(firstWord)) {
+      candidates.push(firstWord);
     }
-    if (candidates.length >= 3) break;
+    if (candidates.length >= 1) break;
   }
 
-  const chosen = [...candidates, ...fallbackCandidates].slice(0, 2);
+  const chosen = [...candidates, ...fallbackCandidates].slice(0, 1);
   return [cleanTitle, ...chosen].join(' ').trim();
 }
