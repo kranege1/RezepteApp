@@ -42,30 +42,52 @@ export async function fetchCloudStatus(): Promise<CloudStatus> {
   }
 }
 
-export async function pullAllFromCloud(): Promise<{ recipes: number; photos: number; icons: number }> {
-  const res = await fetch('/api/sync/pull', {
+export async function pullAllFromCloud(
+  onProgress?: (label: string) => void
+): Promise<{ recipes: number; photos: number; icons: number }> {
+  onProgress?.('Lade Rezepte & Icons aus der Cloud…');
+  const res = await fetch('/api/sync/pull-recipes', {
     headers: authHeaders(),
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) throw new Error(`Sync-Fehler (${res.status})`);
   const data = (await res.json()) as {
     recipes: Recipe[];
-    photos: LocalPhoto[];
     ingredientIcons: IngredientIcon[];
+    photoIds: string[];
   };
 
   if (data.recipes.length > 0) {
     await offlineDb.recipes.bulkPut(data.recipes);
   }
-  if (data.photos.length > 0) {
-    await offlineDb.photos.bulkPut(data.photos);
-  }
   if (data.ingredientIcons.length > 0) {
     await offlineDb.ingredientIcons.bulkPut(data.ingredientIcons);
   }
+
+  const localPhotoIds = new Set((await offlineDb.photos.toCollection().primaryKeys()).map(String));
+  const missingPhotoIds = data.photoIds.filter((id) => !localPhotoIds.has(id));
+  let downloadedPhotos = 0;
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < missingPhotoIds.length; i += BATCH_SIZE) {
+    const batchIds = missingPhotoIds.slice(i, i + BATCH_SIZE);
+    onProgress?.(`Lade fehlende Fotos (${Math.min(i + BATCH_SIZE, missingPhotoIds.length)}/${missingPhotoIds.length})…`);
+    const pRes = await fetch('/api/sync/pull-photos-batch', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ ids: batchIds }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!pRes.ok) throw new Error(`Foto-Sync-Fehler (${pRes.status})`);
+    const pData = (await pRes.json()) as { photos: LocalPhoto[] };
+    if (pData.photos.length > 0) {
+      await offlineDb.photos.bulkPut(pData.photos);
+      downloadedPhotos += pData.photos.length;
+    }
+  }
+
   return {
     recipes: data.recipes.length,
-    photos: data.photos.length,
+    photos: downloadedPhotos,
     icons: data.ingredientIcons.length,
   };
 }

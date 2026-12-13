@@ -120,11 +120,16 @@ export function App() {
       const status = await fetchCloudStatus();
       setCloudStatus(status);
       if (status.cloudEnabled && status.pinValid) {
-        await pullAllFromCloud();
+        await pullAllFromCloud((msg) => setCloudUploadMsg(msg));
         await loadData();
+        const refreshed = await fetchCloudStatus();
+        setCloudStatus(refreshed);
+        setCloudUploadMsg(null);
       }
-    } catch {
-      // ignore offline
+    } catch (err) {
+      if (navigator.onLine) {
+        setCloudUploadMsg(`Sync-Fehler: ${(err as Error).message}`);
+      }
     } finally {
       setSyncingCloud(false);
     }
@@ -155,7 +160,10 @@ export function App() {
     return map;
   }, [photos]);
 
-  const { batchState, startBatch, stopBatch } = useBatchImageRunner(loadData);
+  const { batchState, startBatch, stopBatch } = useBatchImageRunner(() => {
+    loadData();
+    fetchCloudStatus().then(setCloudStatus).catch(() => {});
+  });
 
   const iconByIngKey = useMemo(() => {
     const map = new Map<string, string>();

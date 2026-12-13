@@ -194,6 +194,59 @@ app.get('/api/sync/pull', async (c) => {
   });
 });
 
+app.get('/api/sync/pull-recipes', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const db = getDb(c.env);
+  const sql = neon(c.env.DATABASE_URL);
+
+  const recipeRows = await db.select().from(schema.recipes).orderBy(desc(schema.recipes.updatedAt));
+  const iconRows = await sql`SELECT key, label, data_url, created_at FROM cloud_ingredient_icons`;
+  const photoIdRows = await sql`SELECT id FROM cloud_photos ORDER BY created_at ASC`;
+
+  return c.json({
+    recipes: recipeRows,
+    ingredientIcons: iconRows.map((i) => ({
+      key: i.key,
+      label: i.label,
+      dataUrl: i.data_url,
+      createdAt: i.created_at,
+    })),
+    photoIds: photoIdRows.map((p) => String(p.id)),
+  });
+});
+
+app.post('/api/sync/pull-photos-batch', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  const body = (await c.req.json().catch(() => ({}))) as { ids?: string[] };
+  const ids = Array.isArray(body.ids) ? body.ids.slice(0, 30) : [];
+  if (ids.length === 0) return c.json({ photos: [] });
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const sql = neon(c.env.DATABASE_URL);
+  const photoRows = await sql`
+    SELECT id, recipe_id, thumb_data_url, detail_data_url, source_origin, created_at
+    FROM cloud_photos
+    WHERE id = ANY(${ids})
+  `;
+
+  return c.json({
+    photos: photoRows.map((p) => ({
+      id: p.id,
+      recipeId: p.recipe_id,
+      thumbDataUrl: p.thumb_data_url,
+      detailDataUrl: p.detail_data_url,
+      sourceOrigin: p.source_origin ?? undefined,
+      createdAt: p.created_at,
+      synced: true,
+    })),
+  });
+});
+
 app.get('/api/categories', (c) => {
   return c.json({ categories: ALL_CATEGORIES });
 });
