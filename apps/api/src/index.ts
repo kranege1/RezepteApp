@@ -464,7 +464,13 @@ app.get('/api/images/search', async (c) => {
   try {
     const ovRes = await fetch(
       `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=${Math.max(5, limit)}`,
-      { signal: AbortSignal.timeout(5000) }
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      }
     );
     if (ovRes.ok) {
       const data = (await ovRes.json()) as {
@@ -478,7 +484,7 @@ app.get('/api/images/search', async (c) => {
         sourceName: r.source || 'Openverse',
         sourceUrl: r.foreign_landing_url,
       }));
-      return c.json({ results });
+      if (results.length > 0) return c.json({ results });
     }
   } catch {
     // ignore

@@ -153,7 +153,19 @@ export async function searchWebImagesForDish(
     }
   }
 
-  options?.onStage?.('Suche bei Wikimedia Commons…', 85);
+  // Mehrwort-Fallback: falls 3+ Wörter nichts liefern, mit den ersten 2 Wörtern suchen
+  const words = collapsed.split(/\s+/).filter(Boolean);
+  if (words.length >= 3) {
+    const shorter = words.slice(0, 2).join(' ');
+    options?.onStage?.(`Suche nach „${shorter}“…`, 80);
+    const shorterHits = await fetchApiImages(shorter, limit, options?.signal);
+    if (shorterHits.length > 0) {
+      options?.onStage?.('Bilder gefunden', 100);
+      return shorterHits;
+    }
+  }
+
+  options?.onStage?.('Suche bei Wikimedia Commons…', 90);
   const fallback = await searchWikimediaFallback(suggestion || collapsed, options?.signal);
   options?.onStage?.('Abgeschlossen', 100);
   return fallback;
