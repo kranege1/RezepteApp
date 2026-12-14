@@ -731,16 +731,56 @@ export function App() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {cloudStatus.cloudEnabled && cloudStatus.pinValid && (
-              <button
-                onClick={syncWithCloud}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-[#A7C4B5] text-xs font-medium min-h-0"
-                title="Mit Cloud-Datenbank synchronisieren"
-              >
-                {syncingCloud ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{syncingCloud ? 'Sync…' : 'Cloud'}</span>
-              </button>
-            )}
+            {cloudStatus.cloudEnabled && cloudStatus.pinValid && (() => {
+              const used = cloudStatus.storageUsedBytes ?? 0;
+              const limit = cloudStatus.storageLimitBytes ?? 512 * 1024 * 1024;
+              const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 1000) / 10) : 0;
+              const usedMb = (used / (1024 * 1024)).toFixed(1);
+              const limitMb = Math.round(limit / (1024 * 1024));
+              const ringColor = pct >= 90 ? '#F87171' : pct >= 70 ? '#FBBF24' : '#34D399';
+              const r = 7;
+              const c = 2 * Math.PI * r;
+              const dashOffset = c * (1 - pct / 100);
+              return (
+                <button
+                  onClick={syncWithCloud}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-[#E5EFE9] text-xs font-medium min-h-0 hover:bg-white/20"
+                  title={
+                    cloudStatus.storageUsedBytes !== undefined
+                      ? `Mit Cloud-Datenbank synchronisieren • Speicher: ${usedMb} MB von ${limitMb} MB genutzt (${pct}%)`
+                      : 'Mit Cloud-Datenbank synchronisieren'
+                  }
+                >
+                  {syncingCloud ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-[#A7C4B5]" />
+                  )}
+                  <span className="hidden sm:inline">{syncingCloud ? 'Sync…' : 'Cloud'}</span>
+                  {cloudStatus.storageUsedBytes !== undefined && (
+                    <span className="flex items-center gap-1 pl-0.5">
+                      <svg className="w-4 h-4 -rotate-90 shrink-0" viewBox="0 0 18 18" aria-hidden="true">
+                        <circle cx="9" cy="9" r={r} fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="2.5" />
+                        <circle
+                          cx="9"
+                          cy="9"
+                          r={r}
+                          fill="none"
+                          stroke={ringColor}
+                          strokeWidth="2.5"
+                          strokeDasharray={c}
+                          strokeDashoffset={dashOffset}
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <span className="text-[11px] tabular-nums text-[#D4E6DC]">
+                        {usedMb}/{limitMb} MB
+                      </span>
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
             {batchState.running && (
               <button
                 onClick={() => setTab('import')}
@@ -765,35 +805,58 @@ export function App() {
       <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
         {tab === 'import' && (
           <div className="space-y-5">
-            {cloudStatus.cloudEnabled && cloudStatus.pinValid && recipes.length > 0 && (
-              <div className="bg-white rounded-2xl border border-[#DCE4DF] p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-                <div className="text-sm">
-                  <strong className="text-[#1F4235]">Cloud-Datenbank verbunden:</strong>{' '}
-                  {cloudStatus.recipeCount ?? 0} Rezepte, {cloudStatus.photoCount ?? 0} Fotos online.
-                  {cloudUploadMsg && <p className="text-xs text-[#2F5D50] mt-1 font-medium">{cloudUploadMsg}</p>}
+            {cloudStatus.cloudEnabled && cloudStatus.pinValid && recipes.length > 0 && (() => {
+              const used = cloudStatus.storageUsedBytes ?? 0;
+              const limit = cloudStatus.storageLimitBytes ?? 512 * 1024 * 1024;
+              const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 1000) / 10) : 0;
+              const usedMb = (used / (1024 * 1024)).toFixed(1);
+              const limitMb = Math.round(limit / (1024 * 1024));
+              const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-400' : 'bg-emerald-500';
+              return (
+                <div className="bg-white rounded-2xl border border-[#DCE4DF] p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                  <div className="text-sm flex-1 min-w-[220px] space-y-1.5">
+                    <div>
+                      <strong className="text-[#1F4235]">Cloud-Datenbank verbunden:</strong>{' '}
+                      {cloudStatus.recipeCount ?? 0} Rezepte, {cloudStatus.photoCount ?? 0} Fotos online.
+                    </div>
+                    {cloudStatus.storageUsedBytes !== undefined && (
+                      <div className="space-y-1 max-w-sm">
+                        <div className="flex justify-between text-xs text-gray-600">
+                          <span>Cloud-Speicher genutzt</span>
+                          <span className="font-semibold tabular-nums">
+                            {usedMb} MB / {limitMb} MB ({pct}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden border border-gray-200">
+                          <div className={`h-full ${barColor} transition-all duration-300`} style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    )}
+                    {cloudUploadMsg && <p className="text-xs text-[#2F5D50] font-medium">{cloudUploadMsg}</p>}
+                  </div>
+                  <button
+                    onClick={async () => {
+                      setCloudUploadMsg('Lade lokalen Bestand in die Cloud hoch…');
+                      await pushRecipesBatchToCloud(recipes, undefined, undefined, (done, total) => {
+                        setCloudUploadMsg(`Rezepte: ${done}/${total}…`);
+                      });
+                      for (let i = 0; i < photos.length; i++) {
+                        await pushPhotoToCloud(photos[i]);
+                        if ((i + 1) % 10 === 0) setCloudUploadMsg(`Fotos: ${i + 1}/${photos.length}…`);
+                      }
+                      for (const ic of ingredientIcons) {
+                        await pushIngredientIconToCloud(ic);
+                      }
+                      setCloudUploadMsg('Vollständiger lokaler Bestand in die Cloud hochgeladen!');
+                      await syncWithCloud();
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-[#1F4235] text-white text-xs font-bold min-h-0"
+                  >
+                    Lokalen Stand in Cloud hochladen
+                  </button>
                 </div>
-                <button
-                  onClick={async () => {
-                    setCloudUploadMsg('Lade lokalen Bestand in die Cloud hoch…');
-                    await pushRecipesBatchToCloud(recipes, undefined, undefined, (done, total) => {
-                      setCloudUploadMsg(`Rezepte: ${done}/${total}…`);
-                    });
-                    for (let i = 0; i < photos.length; i++) {
-                      await pushPhotoToCloud(photos[i]);
-                      if ((i + 1) % 10 === 0) setCloudUploadMsg(`Fotos: ${i + 1}/${photos.length}…`);
-                    }
-                    for (const ic of ingredientIcons) {
-                      await pushIngredientIconToCloud(ic);
-                    }
-                    setCloudUploadMsg('Vollständiger lokaler Bestand in die Cloud hochgeladen!');
-                    await syncWithCloud();
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-[#1F4235] text-white text-xs font-bold min-h-0"
-                >
-                  Lokalen Stand in Cloud hochladen
-                </button>
-              </div>
-            )}
+              );
+            })()}
             <ImportWizard
               existingRecipes={recipes}
               onImportDone={() => {

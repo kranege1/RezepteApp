@@ -18,6 +18,7 @@ type Env = {
   HOUSEHOLD_PIN?: string;
   PIXABAY_API_KEY?: string;
   PEXELS_API_KEY?: string;
+  CLOUD_STORAGE_LIMIT_MB?: string;
   MEDIA_BUCKET?: R2Bucket;
 };
 
@@ -151,6 +152,10 @@ app.get('/api/sync/status', async (c) => {
     const [rCount] = await sql`SELECT COUNT(*)::int AS count FROM recipes`;
     const [pCount] = await sql`SELECT COUNT(*)::int AS count FROM cloud_photos`;
     const [iCount] = await sql`SELECT COUNT(*)::int AS count FROM cloud_ingredient_icons`;
+    const [dbSize] = await sql`SELECT pg_database_size(current_database())::bigint AS bytes`;
+    const storageUsedBytes = Number(dbSize?.bytes ?? 0);
+    const limitMb = Number(c.env.CLOUD_STORAGE_LIMIT_MB || 512) || 512;
+    const storageLimitBytes = limitMb * 1024 * 1024;
     return c.json({
       cloudEnabled: true,
       pinRequired,
@@ -158,6 +163,8 @@ app.get('/api/sync/status', async (c) => {
       recipeCount: rCount?.count ?? 0,
       photoCount: pCount?.count ?? 0,
       iconCount: iCount?.count ?? 0,
+      storageUsedBytes,
+      storageLimitBytes,
     });
   } catch (err) {
     return c.json({ cloudEnabled: false, pinRequired, pinValid, error: (err as Error).message });

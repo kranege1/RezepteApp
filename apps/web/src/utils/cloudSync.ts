@@ -27,6 +27,8 @@ export interface CloudStatus {
   recipeCount?: number;
   photoCount?: number;
   iconCount?: number;
+  storageUsedBytes?: number;
+  storageLimitBytes?: number;
 }
 
 export async function fetchCloudStatus(): Promise<CloudStatus> {
