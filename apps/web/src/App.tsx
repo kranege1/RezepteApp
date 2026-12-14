@@ -15,6 +15,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  Settings,
   Shuffle,
   Star,
   WifiOff,
@@ -48,10 +49,11 @@ import { BatchImageImporter } from './components/BatchImageImporter';
 import { BatchIngredientIconImporter } from './components/BatchIngredientIconImporter';
 import { ImportWizard } from './components/ImportWizard';
 import { RecipeEditor } from './components/RecipeEditor';
+import { SettingsPanel, loadManagedUnits, saveManagedUnits } from './components/SettingsPanel';
 import { TimerBar } from './components/TimerBar';
 import { useBatchImageRunner } from './hooks/useBatchImageRunner';
 
-type Tab = 'recipes' | 'import' | 'export';
+type Tab = 'recipes' | 'import' | 'settings';
 
 export function App() {
   const [tab, setTab] = useState<Tab>('recipes');
@@ -68,6 +70,8 @@ export function App() {
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestInfo, setSuggestInfo] = useState<string | null>(null);
   const [photoPasteMsg, setPhotoPasteMsg] = useState<string | null>(null);
+  const [managedUnits, setManagedUnits] = useState<string[]>(() => loadManagedUnits());
+  const [sourcesVersion, setSourcesVersion] = useState(0);
   const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
@@ -191,15 +195,19 @@ export function App() {
         }
       }
     }
+    const mergedUnits = [...managedUnits];
+    for (const u of Array.from(unitCounts.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k)) {
+      if (!mergedUnits.some((m) => m.toLowerCase() === u.toLowerCase())) {
+        mergedUnits.push(u);
+      }
+    }
     return {
-      knownUnits: Array.from(unitCounts.entries())
-        .sort((a, b) => b[1] - a[1])
-        .map(([u]) => u),
+      knownUnits: mergedUnits,
       knownIngredients: Array.from(ingCounts.entries())
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de'))
         .map(([n]) => n),
     };
-  }, [recipes]);
+  }, [recipes, managedUnits]);
 
   useEffect(() => {
     try {
@@ -220,7 +228,7 @@ export function App() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [sourceDropdownOpen]);
 
-  const sourceGroups = useMemo(() => collectSourceGroups(recipes, statusFilter), [recipes, statusFilter]);
+  const sourceGroups = useMemo(() => collectSourceGroups(recipes, statusFilter), [recipes, statusFilter, sourcesVersion]);
 
   const toggleSourceId = (id: string) => {
     setSelectedSourceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -887,6 +895,26 @@ export function App() {
                 setTab('recipes');
               }}
             />
+            <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
+              <h2 className="text-lg font-bold">Export & Datensicherung</h2>
+              <p className="text-sm text-gray-600">
+                Alle Rezepte bleiben jederzeit vollständig in offenen Formaten exportierbar (Round-Trip-Garantie).
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  onClick={downloadJsonExport}
+                  className="flex items-center gap-2 px-4 py-3 rounded-xl bg-[#1F4235] text-white font-semibold text-sm"
+                >
+                  <Download className="w-4 h-4" /> Vollständiges JSON (Version 1)
+                </button>
+                <button
+                  onClick={() => window.print()}
+                  className="flex items-center gap-2 px-4 py-3 rounded-xl border border-gray-300 font-semibold text-sm"
+                >
+                  <Printer className="w-4 h-4" /> Drucken / PDF
+                </button>
+              </div>
+            </div>
             {recipes.length > 0 && (
               <>
                 <BatchImageImporter
@@ -906,27 +934,26 @@ export function App() {
           </div>
         )}
 
-        {tab === 'export' && (
-          <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
-            <h2 className="text-lg font-bold">Export & Datensicherung</h2>
-            <p className="text-sm text-gray-600">
-              Alle Rezepte bleiben jederzeit vollständig in offenen Formaten exportierbar (Round-Trip-Garantie).
-            </p>
-            <div className="flex flex-wrap gap-3">
-              <button
-                onClick={downloadJsonExport}
-                className="flex items-center gap-2 px-4 py-3 rounded-xl bg-[#1F4235] text-white font-semibold text-sm"
-              >
-                <Download className="w-4 h-4" /> Vollständiges JSON (Version 1)
-              </button>
-              <button
-                onClick={() => window.print()}
-                className="flex items-center gap-2 px-4 py-3 rounded-xl border border-gray-300 font-semibold text-sm"
-              >
-                <Printer className="w-4 h-4" /> Drucken / PDF
-              </button>
-            </div>
-          </div>
+        {tab === 'settings' && (
+          <SettingsPanel
+            recipes={recipes}
+            iconByIngKey={iconByIngKey}
+            units={managedUnits}
+            onUpdateUnits={(next) => {
+              setManagedUnits(next);
+              saveManagedUnits(next);
+            }}
+            onSearchIngredientIcon={(ingName) => openIngredientIconSearch(ingName)}
+            onDeleteIngredientIcon={async (key) => {
+              await offlineDb.ingredientIcons.delete(key);
+              deleteIngredientIconFromCloud(key);
+              await loadData();
+            }}
+            onSourcesChanged={() => setSourcesVersion((v) => v + 1)}
+            cloudStatus={cloudStatus}
+            onSyncCloud={syncWithCloud}
+            isOnline={isOnline}
+          />
         )}
 
         {tab === 'recipes' && editingMode && (
@@ -1612,21 +1639,21 @@ export function App() {
             }`}
           >
             <FileSpreadsheet className="w-5 h-5 mb-0.5" />
-            Import / Update
+            Import / Export
           </button>
           <button
-            onClick={() => setTab('export')}
+            onClick={() => setTab('settings')}
             className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-xs font-semibold ${
-              tab === 'export' ? 'text-[#1F4235] bg-[#EEF3F0]' : 'text-gray-500'
+              tab === 'settings' ? 'text-[#1F4235] bg-[#EEF3F0]' : 'text-gray-500'
             }`}
           >
-            <Download className="w-5 h-5 mb-0.5" />
-            Export
+            <Settings className="w-5 h-5 mb-0.5" />
+            Einstellungen
           </button>
         </div>
       </nav>
 
-      {webImgOpen && selectedRecipe && (
+      {webImgOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
           onPaste={async (e) => {
@@ -1694,7 +1721,9 @@ export function App() {
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <a
-                href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(webImgQuery.trim() || selectedRecipe.title)}`}
+                href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                  webImgQuery.trim() || selectedRecipe?.title || ''
+                )}`}
                 target="_blank"
                 rel="noreferrer"
                 className="px-3 py-1.5 rounded-lg bg-[#EEF3F0] text-[#1F4235] border border-[#C8D7CE] font-semibold hover:bg-[#E1EBE5]"

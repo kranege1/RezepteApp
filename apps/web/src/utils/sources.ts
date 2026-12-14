@@ -6,17 +6,42 @@ export interface SourceGroup {
   count: number;
 }
 
+const SOURCE_LABELS_KEY = 'rezepte_source_labels';
+
+export function getCustomSourceLabels(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SOURCE_LABELS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setCustomSourceLabel(id: string, label: string) {
+  const map = getCustomSourceLabels();
+  const clean = label.trim();
+  if (clean) map[id] = clean;
+  else delete map[id];
+  localStorage.setItem(SOURCE_LABELS_KEY, JSON.stringify(map));
+}
+
 /**
  * Bestimmt die logische Quellen-Gruppe eines Rezepts anhand von `source`, `notes` und `externalId`.
  */
 export function getRecipeSourceGroup(recipe: Recipe): { id: string; label: string } {
+  const customLabels = getCustomSourceLabels();
+  const applyCustom = (id: string, defaultLabel: string) => ({
+    id,
+    label: customLabels[id] || defaultLabel,
+  });
+
   const url = recipe.source?.url?.toLowerCase() ?? '';
   const notes = recipe.notes?.toLowerCase() ?? '';
   const sourceName = recipe.source?.name?.trim() ?? '';
   const lower = sourceName.toLowerCase();
 
   if (url.includes('wdr.de') || notes.includes('wdr herbstküche') || lower.startsWith('wdr')) {
-    return { id: 'src:wdr', label: 'WDR (Martina & Moritz)' };
+    return applyCustom('src:wdr', 'WDR (Martina & Moritz)');
   }
   if (
     url.includes('kinderessengesund.at') ||
@@ -24,16 +49,16 @@ export function getRecipeSourceGroup(recipe: Recipe): { id: string; label: strin
     notes.includes('in die küche, fertig, los') ||
     lower.includes('in die küche, fertig, los')
   ) {
-    return { id: 'src:kinderessengesund', label: 'In die Küche, fertig, los' };
+    return applyCustom('src:kinderessengesund', 'In die Küche, fertig, los');
   }
   if (lower === 'tv' || lower === 'tv gusto') {
-    return { id: 'src:tv', label: 'TV / Sendungen' };
+    return applyCustom('src:tv', 'TV / Sendungen');
   }
   if (lower === 'kochbuch') {
-    return { id: 'src:kochbuch', label: 'Kochbuch' };
+    return applyCustom('src:kochbuch', 'Kochbuch');
   }
   if (lower.startsWith('kochkurs')) {
-    return { id: 'src:kochkurs', label: 'Kochkurs' };
+    return applyCustom('src:kochkurs', 'Kochkurs');
   }
   if (
     recipe.source?.type === 'website' ||
@@ -41,15 +66,15 @@ export function getRecipeSourceGroup(recipe: Recipe): { id: string; label: strin
     Boolean(url) ||
     /\.[a-z]{2,3}$/i.test(lower)
   ) {
-    return { id: 'src:web', label: 'Internet / Webseiten' };
+    return applyCustom('src:web', 'Internet / Webseiten');
   }
   if (sourceName) {
-    return { id: `src:${lower}`, label: sourceName };
+    return applyCustom(`src:${lower}`, sourceName);
   }
   if (recipe.externalId && recipe.externalId <= 818) {
-    return { id: 'src:stamm', label: 'Rezeptsammlung (Stamm)' };
+    return applyCustom('src:stamm', 'Rezeptsammlung (Stamm)');
   }
-  return { id: 'src:eigen', label: 'Eigene Rezepte' };
+  return applyCustom('src:eigen', 'Eigene Rezepte');
 }
 
 /**

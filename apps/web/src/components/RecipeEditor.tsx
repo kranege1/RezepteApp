@@ -165,9 +165,10 @@ export function RecipeEditor({
   onCancel,
 }: RecipeEditorProps) {
   const unitOptions = useMemo(() => {
+    const base = knownUnits.length > 0 ? knownUnits : DEFAULT_UNITS;
     const seen = new Set<string>();
     const list: string[] = [];
-    for (const u of [...DEFAULT_UNITS, ...knownUnits]) {
+    for (const u of base) {
       const clean = u.trim();
       if (clean && !seen.has(clean.toLowerCase())) {
         seen.add(clean.toLowerCase());

@@ -1,0 +1,445 @@
+import { useMemo, useState } from 'react';
+import { Globe, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import type { Recipe } from '@rezepte/shared';
+import {
+  buildIngredientSearchTerm,
+  isNonIngredientMetadata,
+  normalizeIngredientKey,
+} from '../utils/ingredientHelper';
+import { collectSourceGroups, setCustomSourceLabel } from '../utils/sources';
+import type { CloudStatus } from '../utils/cloudSync';
+import { getSavedHouseholdPin, setSavedHouseholdPin } from '../utils/cloudSync';
+
+export const DEFAULT_UNITS = [
+  'g',
+  'dag',
+  'kg',
+  'ml',
+  'l',
+  'EL',
+  'TL',
+  'Stück',
+  'Prise',
+  'Pkg.',
+  'Pck.',
+  'Becher',
+  'Tasse',
+  'Dose',
+  'Glas',
+  'Bund',
+  'Zweig',
+  'Zehe',
+  'Scheibe',
+  'Handvoll',
+  'Spritzer',
+  'Schuss',
+];
+
+const UNITS_STORAGE_KEY = 'rezepte_managed_units';
+
+export function loadManagedUnits(): string[] {
+  try {
+    const raw = localStorage.getItem(UNITS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as string[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [...DEFAULT_UNITS];
+}
+
+export function saveManagedUnits(units: string[]) {
+  localStorage.setItem(UNITS_STORAGE_KEY, JSON.stringify(units));
+}
+
+interface SettingsPanelProps {
+  recipes: Recipe[];
+  iconByIngKey: Map<string, string>;
+  units: string[];
+  onUpdateUnits: (next: string[]) => void;
+  onSearchIngredientIcon: (ingName: string) => void;
+  onDeleteIngredientIcon: (key: string) => Promise<void>;
+  onSourcesChanged: () => void;
+  cloudStatus: CloudStatus;
+  onSyncCloud: () => Promise<void>;
+  isOnline: boolean;
+}
+
+export function SettingsPanel({
+  recipes,
+  iconByIngKey,
+  units,
+  onUpdateUnits,
+  onSearchIngredientIcon,
+  onDeleteIngredientIcon,
+  onSourcesChanged,
+  cloudStatus,
+  onSyncCloud,
+  isOnline,
+}: SettingsPanelProps) {
+  const [section, setSection] = useState<'units' | 'ingredients' | 'sources' | 'other'>('units');
+  const [newUnit, setNewUnit] = useState('');
+  const [ingQuery, setIngQuery] = useState('');
+  const [ingFilter, setIngFilter] = useState<'all' | 'with_icon' | 'without_icon'>('all');
+  const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
+  const [editingSourceName, setEditingSourceName] = useState('');
+  const [pinDraft, setPinDraft] = useState(() => getSavedHouseholdPin());
+  const [pinSavedMsg, setPinSavedMsg] = useState<string | null>(null);
+
+  const ingredientCatalog = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; count: number }>();
+    for (const r of recipes) {
+      if (r.status === 'deleted') continue;
+      for (const ing of r.ingredients) {
+        const clean = ing.name.trim();
+        if (!clean || isNonIngredientMetadata(clean)) continue;
+        const key = normalizeIngredientKey(clean);
+        if (!key || key.length < 2 || isNonIngredientMetadata(key)) continue;
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, { key, label: buildIngredientSearchTerm(clean) || clean, count: 1 });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'de'));
+  }, [recipes]);
+
+  const filteredIngredients = useMemo(() => {
+    const q = ingQuery.trim().toLowerCase();
+    return ingredientCatalog.filter((item) => {
+      const hasIcon = iconByIngKey.has(item.key);
+      if (ingFilter === 'with_icon' && !hasIcon) return false;
+      if (ingFilter === 'without_icon' && hasIcon) return false;
+      if (q && !item.label.toLowerCase().includes(q) && !item.key.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [ingredientCatalog, iconByIngKey, ingQuery, ingFilter]);
+
+  const sourceGroups = useMemo(() => collectSourceGroups(recipes), [recipes]);
+
+  const addUnit = () => {
+    const clean = newUnit.trim();
+    if (!clean) return;
+    if (!units.some((u) => u.toLowerCase() === clean.toLowerCase())) {
+      onUpdateUnits([...units, clean]);
+    }
+    setNewUnit('');
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-2xl border border-[#DCE4DF] p-4 shadow-sm space-y-3">
+        <h2 className="text-lg font-bold text-[#1A241E]">Einstellungen & Stammdaten</h2>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: 'units', label: `Einheiten (${units.length})` },
+            { id: 'ingredients', label: `Zutaten & Bilder (${ingredientCatalog.length})` },
+            { id: 'sources', label: `Quellen (${sourceGroups.length})` },
+            { id: 'other', label: 'Cloud & App' },
+          ].map((tabItem) => (
+            <button
+              key={tabItem.id}
+              type="button"
+              onClick={() => setSection(tabItem.id as typeof section)}
+              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors min-h-0 ${
+                section === tabItem.id
+                  ? 'bg-[#1F4235] text-white border-[#1F4235]'
+                  : 'bg-[#F7F8F6] text-gray-700 border-gray-200 hover:bg-gray-100'
+              }`}
+            >
+              {tabItem.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 1. Einheiten verwalten */}
+      {section === 'units' && (
+        <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-base">Einheiten für Dropdowns</h3>
+              <p className="text-xs text-gray-500">
+                Diese Einheiten stehen im Rezept-Editor zur Auswahl (auch weiterhin frei eintippbar).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUpdateUnits([...DEFAULT_UNITS])}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 min-h-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Standard wiederherstellen
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newUnit}
+              onChange={(e) => setNewUnit(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && addUnit()}
+              placeholder="Neue Einheit (z. B. Msp., Schale, Kugel)…"
+              className="flex-1 px-3.5 py-2 rounded-xl border border-gray-300 text-sm"
+            />
+            <button
+              type="button"
+              onClick={addUnit}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1F4235] text-white text-sm font-semibold"
+            >
+              <Plus className="w-4 h-4" /> Hinzufügen
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {units.map((unit) => (
+              <span
+                key={unit}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF3F0] text-[#1F4235] text-sm font-medium border border-[#DCE4DF]"
+              >
+                <span>{unit}</span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateUnits(units.filter((u) => u !== unit))}
+                  className="text-gray-500 hover:text-red-700 min-h-0 p-0.5"
+                  title={`${unit} entfernen`}
+                  aria-label={`${unit} entfernen`}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 2. Zutatenliste mit Bildchen */}
+      {section === 'ingredients' && (
+        <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-base">Zutaten & Bildchen</h3>
+              <p className="text-xs text-gray-500">
+                {iconByIngKey.size} von {ingredientCatalog.length} Zutaten haben aktuell ein Bildchen.
+              </p>
+            </div>
+            <div className="flex gap-1.5">
+              {[
+                { id: 'all', label: 'Alle' },
+                { id: 'with_icon', label: 'Mit Bild' },
+                { id: 'without_icon', label: 'Ohne Bild' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setIngFilter(f.id as typeof ingFilter)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border min-h-0 ${
+                    ingFilter === f.id
+                      ? 'bg-[#2F5D50] text-white border-[#2F5D50]'
+                      : 'bg-white text-gray-600 border-gray-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
+            <input
+              type="search"
+              value={ingQuery}
+              onChange={(e) => setIngQuery(e.target.value)}
+              placeholder="Zutat suchen…"
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-300 text-sm"
+            />
+          </div>
+
+          <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
+            {filteredIngredients.slice(0, 150).map((item) => {
+              const iconUrl = iconByIngKey.get(item.key);
+              return (
+                <div key={item.key} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {iconUrl ? (
+                      <img
+                        src={iconUrl}
+                        alt={item.label}
+                        className="w-10 h-10 rounded-full object-cover border border-[#DCE4DF] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center text-xs text-gray-400 shrink-0">
+                        —
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#1A241E] truncate">{item.label}</div>
+                      <div className="text-xs text-gray-500">
+                        Schlüssel: {item.key} • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!isOnline}
+                      onClick={() => onSearchIngredientIcon(item.label)}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#EEF3F0] text-[#1F4235] text-xs font-semibold hover:bg-[#E1EBE5] disabled:opacity-50 min-h-0"
+                      title="Passendes Bildchen im Netz suchen"
+                    >
+                      <Globe className="w-3.5 h-3.5" /> Bild
+                    </button>
+                    {iconUrl && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteIngredientIcon(item.key)}
+                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 min-h-0"
+                        title="Bildchen löschen"
+                        aria-label="Bildchen löschen"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {filteredIngredients.length > 150 && (
+              <p className="py-2 text-xs text-center text-gray-500">
+                Zeige erste 150 von {filteredIngredients.length} Treffern – bitte oben weiter eingrenzen.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 3. Quellen verwalten */}
+      {section === 'sources' && (
+        <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
+          <div>
+            <h3 className="font-bold text-base">Quellen-Gruppen</h3>
+            <p className="text-xs text-gray-500">
+              Hier kannst du die Anzeigenamen deiner Quellen-Gruppen für den Suchfilter anpassen.
+            </p>
+          </div>
+          <div className="divide-y divide-gray-100">
+            {sourceGroups.map((grp) => {
+              const isEditing = editingSourceId === grp.id;
+              return (
+                <div key={grp.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  {isEditing ? (
+                    <div className="flex flex-1 gap-2">
+                      <input
+                        type="text"
+                        value={editingSourceName}
+                        onChange={(e) => setEditingSourceName(e.target.value)}
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-gray-300 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomSourceLabel(grp.id, editingSourceName);
+                          setEditingSourceId(null);
+                          onSourcesChanged();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#1F4235] text-white text-xs font-semibold min-h-0"
+                      >
+                        Speichern
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSourceId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-gray-300 text-xs min-h-0"
+                      >
+                        Abbrechen
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <div className="text-sm font-semibold text-[#1A241E]">{grp.label}</div>
+                        <div className="text-xs text-gray-500">{grp.count} Rezepte</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSourceId(grp.id);
+                            setEditingSourceName(grp.label);
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 min-h-0"
+                        >
+                          Umbenennen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomSourceLabel(grp.id, '');
+                            onSourcesChanged();
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-xs text-gray-500 hover:bg-gray-100 min-h-0"
+                          title="Standardnamen wiederherstellen"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 4. Ähnliches (Cloud & App) */}
+      {section === 'other' && (
+        <div className="bg-white rounded-2xl border border-[#DCE4DF] p-5 space-y-4 shadow-sm">
+          <h3 className="font-bold text-base">Cloud-Verbindung & App</h3>
+          <div className="space-y-2 text-sm text-gray-700">
+            <div>
+              Status:{' '}
+              <strong>{cloudStatus.cloudEnabled ? 'Verbunden' : 'Lokal (keine Cloud konfiguriert)'}</strong>
+            </div>
+            {cloudStatus.cloudEnabled && (
+              <div>
+                Online-Bestand: <strong>{cloudStatus.recipeCount ?? 0}</strong> Rezepte,{' '}
+                <strong>{cloudStatus.photoCount ?? 0}</strong> Fotos,{' '}
+                <strong>{cloudStatus.iconCount ?? 0}</strong> Zutaten-Bildchen
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-gray-100">
+            <label className="block text-xs font-semibold text-gray-600">Gespeicherte Haushalts-PIN</label>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={pinDraft}
+                onChange={(e) => setPinDraft(e.target.value)}
+                placeholder="Haushalts-PIN…"
+                className="flex-1 px-3.5 py-2 rounded-xl border border-gray-300 text-sm"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  setSavedHouseholdPin(pinDraft);
+                  setPinSavedMsg('PIN gespeichert & synchronisiert.');
+                  await onSyncCloud();
+                }}
+                className="px-4 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-semibold"
+              >
+                Speichern & Sync
+              </button>
+            </div>
+            {pinSavedMsg && <p className="text-xs text-[#2F5D50] font-medium">{pinSavedMsg}</p>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
