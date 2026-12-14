@@ -947,6 +947,33 @@ export function SettingsPanel({
             </div>
             {pinSavedMsg && <p className="text-xs text-[#2F5D50] font-medium">{pinSavedMsg}</p>}
           </div>
+
+          <div className="space-y-2 pt-3 border-t border-gray-100">
+            <div className="text-xs font-semibold text-gray-600">App-Version &amp; Browser-Cache</div>
+            <p className="text-xs text-gray-500">
+              Falls auf iPad/iPhone noch eine ältere Version angezeigt wird, kannst du hier den Service-Worker-Cache leeren und die neueste Version sofort laden (deine Rezepte bleiben erhalten).
+            </p>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map((r) => r.unregister()));
+                  }
+                  if ('caches' in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map((k) => caches.delete(k)));
+                  }
+                } finally {
+                  window.location.href = `${window.location.pathname}?v=${Date.now()}`;
+                }
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#EEF3F0] border border-[#C8D7CE] text-[#1F4235] text-xs font-bold hover:bg-[#E1EBE5]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> App-Update erzwingen (Cache leeren)
+            </button>
+          </div>
         </div>
       )}
     </div>
