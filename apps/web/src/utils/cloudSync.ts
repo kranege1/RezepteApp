@@ -56,6 +56,7 @@ export async function pullAllFromCloud(
   const data = (await res.json()) as {
     recipes: Recipe[];
     ingredientIcons: IngredientIcon[];
+    settings?: Array<{ key: string; value: unknown }>;
     photoIds: string[];
   };
 
@@ -64,6 +65,9 @@ export async function pullAllFromCloud(
   }
   if (data.ingredientIcons.length > 0) {
     await offlineDb.ingredientIcons.bulkPut(data.ingredientIcons);
+  }
+  if (data.settings && data.settings.length > 0) {
+    await offlineDb.settings.bulkPut(data.settings);
   }
 
   const localPhotoIds = new Set((await offlineDb.photos.toCollection().primaryKeys()).map(String));
@@ -166,6 +170,19 @@ export async function deleteIngredientIconFromCloud(key: string): Promise<void> 
     await fetch(`/api/ingredient-icons/${encodeURIComponent(key)}`, {
       method: 'DELETE',
       headers: authHeaders(),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function pushSettingToCloud(key: string, value: unknown): Promise<void> {
+  if (!navigator.onLine) return;
+  try {
+    await fetch(`/api/settings/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ value }),
     });
   } catch {
     // ignore

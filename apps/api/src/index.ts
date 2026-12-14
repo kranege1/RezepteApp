@@ -102,6 +102,13 @@ async function ensureSchema(databaseUrl: string) {
     )
   `;
   await sql`
+    CREATE TABLE IF NOT EXISTS cloud_settings (
+      key TEXT PRIMARY KEY,
+      value JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
     CREATE TABLE IF NOT EXISTS import_runs (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       file_name TEXT NOT NULL,
@@ -213,6 +220,7 @@ app.get('/api/sync/pull-recipes', async (c) => {
 
   const recipeRows = await db.select().from(schema.recipes).orderBy(desc(schema.recipes.updatedAt));
   const iconRows = await sql`SELECT key, label, data_url, created_at FROM cloud_ingredient_icons`;
+  const settingRows = await sql`SELECT key, value FROM cloud_settings`;
   const photoIdRows = await sql`SELECT id FROM cloud_photos ORDER BY created_at ASC`;
 
   return c.json({
@@ -222,6 +230,10 @@ app.get('/api/sync/pull-recipes', async (c) => {
       label: i.label,
       dataUrl: i.data_url,
       createdAt: i.created_at,
+    })),
+    settings: settingRows.map((s) => ({
+      key: s.key,
+      value: s.value,
     })),
     photoIds: photoIdRows.map((p) => String(p.id)),
   });
@@ -375,6 +387,24 @@ app.delete('/api/ingredient-icons/:key', async (c) => {
   const sql = neon(c.env.DATABASE_URL);
   const key = decodeURIComponent(c.req.param('key'));
   await sql`DELETE FROM cloud_ingredient_icons WHERE key = ${key}`;
+  return c.json({ ok: true });
+});
+
+app.put('/api/settings/:key', async (c) => {
+  if (!c.env.DATABASE_URL) return c.json({ error: 'Cloud-Datenbank nicht konfiguriert.' }, 503);
+  if (!checkPin(c)) return c.json({ error: 'Haushalts-PIN erforderlich.' }, 401);
+
+  await ensureSchema(c.env.DATABASE_URL);
+  const sql = neon(c.env.DATABASE_URL);
+  const key = decodeURIComponent(c.req.param('key'));
+  const body = await c.req.json<{ value: unknown }>();
+  await sql`
+    INSERT INTO cloud_settings (key, value, updated_at)
+    VALUES (${key}, ${JSON.stringify(body.value)}::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET
+      value = EXCLUDED.value,
+      updated_at = NOW()
+  `;
   return c.json({ ok: true });
 });
 

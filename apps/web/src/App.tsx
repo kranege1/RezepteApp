@@ -35,6 +35,12 @@ import {
   splitIngredientParts,
 } from './utils/ingredientHelper';
 import {
+  calculateIngredientCalories,
+  calculateRecipeCalories,
+  type CalorieEntry,
+  type CalorieOverrideMap,
+} from './utils/calorieHelper';
+import {
   deleteIngredientIconFromCloud,
   fetchCloudStatus,
   pullAllFromCloud,
@@ -42,6 +48,7 @@ import {
   pushPhotoToCloud,
   pushRecipesBatchToCloud,
   pushRecipeToCloud,
+  pushSettingToCloud,
   setSavedHouseholdPin,
   type CloudStatus,
 } from './utils/cloudSync';
@@ -72,6 +79,7 @@ export function App() {
   const [suggestInfo, setSuggestInfo] = useState<string | null>(null);
   const [photoPasteMsg, setPhotoPasteMsg] = useState<string | null>(null);
   const [managedUnits, setManagedUnits] = useState<string[]>(() => loadManagedUnits());
+  const [calorieOverrides, setCalorieOverrides] = useState<CalorieOverrideMap>({});
   const [sourcesVersion, setSourcesVersion] = useState(0);
   const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
 
@@ -112,14 +120,30 @@ export function App() {
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadData = async () => {
-    const [allRecipes, allPhotos, allIcons] = await Promise.all([
+    const [allRecipes, allPhotos, allIcons, calSetting] = await Promise.all([
       offlineDb.recipes.toArray(),
       offlineDb.photos.toArray(),
       offlineDb.ingredientIcons.toArray(),
+      offlineDb.settings.get('ingredient_calories_v1'),
     ]);
     setRecipes(allRecipes);
     setPhotos(allPhotos);
     setIngredientIcons(allIcons);
+    if (calSetting && typeof calSetting.value === 'object' && calSetting.value !== null) {
+      setCalorieOverrides(calSetting.value as CalorieOverrideMap);
+    }
+  };
+
+  const updateCalorieOverride = async (key: string, entry: CalorieEntry | null) => {
+    const next: CalorieOverrideMap = { ...calorieOverrides };
+    if (entry === null) {
+      delete next[key];
+    } else {
+      next[key] = entry;
+    }
+    setCalorieOverrides(next);
+    await offlineDb.settings.put({ key: 'ingredient_calories_v1', value: next });
+    void pushSettingToCloud('ingredient_calories_v1', next);
   };
 
   const syncWithCloud = async () => {
@@ -969,6 +993,8 @@ export function App() {
               setTab('recipes');
             }}
             onSourcesChanged={() => setSourcesVersion((v) => v + 1)}
+            calorieOverrides={calorieOverrides}
+            onUpdateCalorieOverride={updateCalorieOverride}
             cloudStatus={cloudStatus}
             onSyncCloud={syncWithCloud}
             isOnline={isOnline}
@@ -1187,6 +1213,13 @@ export function App() {
                   {hits.slice(0, 60).map(({ recipe, missingIngredients }) => {
                     const photo = photoByRecipeId.get(recipe.id);
                     const catName = ALL_CATEGORIES.find((c) => c.id === recipe.categoryId)?.name ?? '';
+                    const calInfo = calculateRecipeCalories(recipe, calorieOverrides);
+                    const calBadgeClass =
+                      calInfo?.trafficLight === 'green'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : calInfo?.trafficLight === 'yellow'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-red-50 text-red-700 border-red-200';
                     return (
                       <button
                         key={recipe.id}
@@ -1221,13 +1254,22 @@ export function App() {
                           <h3 className="font-bold text-[#1A241E] line-clamp-2 leading-snug mt-0.5">
                             {recipe.title}
                           </h3>
-                          <div className="flex items-center gap-3 mt-1.5 text-xs text-gray-500">
+                          <div className="flex items-center gap-2 mt-1.5 text-xs text-gray-500">
                             {recipe.rating && (
                               <span className="flex items-center gap-0.5 text-amber-600 font-semibold">
                                 <Star className="w-3.5 h-3.5 fill-amber-500" /> {recipe.rating}
                               </span>
                             )}
                             <span>{recipe.ingredients.length} Zutaten</span>
+                            {calInfo && (
+                              <span
+                                className={`ml-auto px-2 py-0.5 rounded-full border text-[11px] font-semibold tabular-nums shrink-0 ${calBadgeClass}`}
+                                title={`${calInfo.totalKcal} kcal gesamt (${calInfo.divisor} ${calInfo.unitLabel}) • ${calInfo.countedIngredients}/${calInfo.totalIngredients} Zutaten berechnet`}
+                              >
+                                {calInfo.isEstimate ? '~' : ''}
+                                {calInfo.perUnitKcal} kcal/{calInfo.unitLabel}
+                              </span>
+                            )}
                           </div>
                           {missingIngredients.length > 0 && (
                             <p className="text-xs text-amber-700 mt-1">
@@ -1433,7 +1475,28 @@ export function App() {
             {/* Zutaten */}
             <section className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-lg font-bold">Zutaten</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-lg font-bold">Zutaten</h3>
+                  {(() => {
+                    const calInfo = calculateRecipeCalories(selectedRecipe, calorieOverrides);
+                    if (!calInfo) return null;
+                    const badgeCls =
+                      calInfo.trafficLight === 'green'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : calInfo.trafficLight === 'yellow'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-red-50 text-red-700 border-red-200';
+                    return (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full border text-xs font-semibold tabular-nums ${badgeCls}`}
+                        title={`${calInfo.countedIngredients} von ${calInfo.totalIngredients} Zutaten berechnet`}
+                      >
+                        {calInfo.isEstimate ? '~' : ''}
+                        {calInfo.perUnitKcal} kcal/{calInfo.unitLabel} · {calInfo.totalKcal} kcal gesamt
+                      </span>
+                    );
+                  })()}
+                </div>
                 {selectedRecipe.ingredients.some((i) => i.isEnriched) && (
                   <span className="text-xs text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg font-medium">
                     + Blau = nachträglich ergänzt (Original unverändert)
@@ -1456,6 +1519,10 @@ export function App() {
                     const ingIconUrl = iconByIngKey.get(normalizeIngredientKey(parts.name));
                     const anyHasIcon = selectedRecipe.ingredients.some((i) =>
                       iconByIngKey.has(normalizeIngredientKey(splitIngredientParts(i).name))
+                    );
+                    const ingCal = calculateIngredientCalories(
+                      scaled !== undefined ? { ...ing, quantity: scaled, unit: parts.unit, name: parts.name } : ing,
+                      calorieOverrides
                     );
                     return (
                       <li
@@ -1518,6 +1585,36 @@ export function App() {
                           <span className="font-medium text-[#1A241E]">{parts.name}</span>
                           {parts.note && <span className="text-xs sm:text-sm text-gray-500">{parts.note}</span>}
                         </div>
+                        {ingCal.kcal !== null && ingCal.kcal > 0 ? (
+                          <span className="text-xs text-gray-400 tabular-nums shrink-0" title={`${ingCal.gramsUsed ?? '?'} g/ml`}>
+                            {ingCal.kcal} kcal
+                          </span>
+                        ) : (
+                          !ingCal.isZeroCalorie &&
+                          hasQty &&
+                          !isEditing && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const raw = window.prompt(
+                                  `Kalorien pro 100 g/ml für „${parts.name}“ eingeben (z. B. 250):`,
+                                  ingCal.entry ? String(ingCal.entry.kcalPer100) : ''
+                                );
+                                if (raw === null) return;
+                                const val = Number.parseFloat(raw.replace(',', '.'));
+                                if (!Number.isFinite(val) || val < 0) return;
+                                void updateCalorieOverride(ingCal.key, {
+                                  kcalPer100: Math.round(val),
+                                  ...(ingCal.entry?.gramsPerPiece ? { gramsPerPiece: ingCal.entry.gramsPerPiece } : {}),
+                                });
+                              }}
+                              className="no-print text-[11px] text-gray-400 hover:text-[#1F4235] px-1.5 py-0.5 rounded border border-dashed border-gray-300 min-h-0 shrink-0"
+                              title="Kalorien pro 100 g/ml hinterlegen"
+                            >
+                              + kcal
+                            </button>
+                          )
+                        )}
                         {!hasQty && !isEditing && (
                           <button
                             onClick={() => {

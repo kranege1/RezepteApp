@@ -14,6 +14,7 @@ import {
   type IngredientMigrationSummary,
 } from '../utils/ingredientHelper';
 import { collectSourceGroups, setCustomSourceLabel } from '../utils/sources';
+import { lookupCalorieEntry, type CalorieEntry, type CalorieOverrideMap } from '../utils/calorieHelper';
 import type { CloudStatus } from '../utils/cloudSync';
 import { getSavedHouseholdPin, setSavedHouseholdPin } from '../utils/cloudSync';
 
@@ -71,6 +72,8 @@ interface SettingsPanelProps {
   onDeleteIngredientIcon: (key: string) => Promise<void>;
   onShowIngredientRecipes: (ingKey: string, label: string) => void;
   onSourcesChanged: () => void;
+  calorieOverrides: CalorieOverrideMap;
+  onUpdateCalorieOverride: (key: string, entry: CalorieEntry | null) => Promise<void>;
   cloudStatus: CloudStatus;
   onSyncCloud: () => Promise<void>;
   isOnline: boolean;
@@ -86,6 +89,8 @@ export function SettingsPanel({
   onDeleteIngredientIcon,
   onShowIngredientRecipes,
   onSourcesChanged,
+  calorieOverrides,
+  onUpdateCalorieOverride,
   cloudStatus,
   onSyncCloud,
   isOnline,
@@ -570,6 +575,7 @@ export function SettingsPanel({
             {filteredIngredients.slice(0, 150).map((item) => {
               const iconUrl = iconByIngKey.get(item.key);
               const isZoomed = zoomedIngKey === item.key;
+              const calLookup = lookupCalorieEntry(item.label, calorieOverrides);
               return (
                 <div
                   key={item.key}
@@ -719,8 +725,49 @@ export function SettingsPanel({
                       ) : (
                         <>
                           <div className="text-sm font-semibold text-[#1A241E] truncate">{item.label}</div>
-                          <div className="text-xs text-gray-500">
-                            Schlüssel: {item.key} • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
+                          <div className="text-xs text-gray-500 flex flex-wrap items-center gap-x-2">
+                            <span>
+                              Schlüssel: {item.key} • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cur = calLookup.entry;
+                                const rawKcal = window.prompt(
+                                  `Kalorien pro 100 g/ml für „${item.label}“:`,
+                                  cur ? String(cur.kcalPer100) : ''
+                                );
+                                if (rawKcal === null) return;
+                                const kcalVal = Number.parseFloat(rawKcal.replace(',', '.'));
+                                if (!Number.isFinite(kcalVal) || kcalVal < 0) return;
+                                const rawPiece = window.prompt(
+                                  `Optional: Gewicht pro Stück/Zehe/Scheibe in g für „${item.label}“ (leer lassen wenn nicht nötig):`,
+                                  cur?.gramsPerPiece ? String(cur.gramsPerPiece) : ''
+                                );
+                                const pieceVal =
+                                  rawPiece && rawPiece.trim()
+                                    ? Number.parseFloat(rawPiece.replace(',', '.'))
+                                    : undefined;
+                                void onUpdateCalorieOverride(item.key, {
+                                  kcalPer100: Math.round(kcalVal),
+                                  ...(pieceVal && Number.isFinite(pieceVal) && pieceVal > 0
+                                    ? { gramsPerPiece: Math.round(pieceVal * 10) / 10 }
+                                    : {}),
+                                });
+                              }}
+                              className={`px-1.5 py-0.5 rounded border text-[11px] font-medium min-h-0 ${
+                                calLookup.entry
+                                  ? 'bg-[#EEF3F0] border-[#DCE4DF] text-[#1F4235] hover:bg-[#E1EBE5]'
+                                  : 'bg-gray-50 border-dashed border-gray-300 text-gray-500 hover:text-[#1F4235]'
+                              }`}
+                              title="Kalorienwert bearbeiten"
+                            >
+                              {calLookup.entry
+                                ? `${calLookup.entry.kcalPer100} kcal/100g${
+                                    calLookup.entry.gramsPerPiece ? ` · ${calLookup.entry.gramsPerPiece}g/Stk` : ''
+                                  }`
+                                : '+ kcal'}
+                            </button>
                           </div>
                         </>
                       )}
