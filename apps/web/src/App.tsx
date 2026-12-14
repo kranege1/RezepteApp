@@ -183,13 +183,10 @@ export function App() {
     return map;
   }, [ingredientIcons]);
 
-  const { knownUnits, knownIngredients } = useMemo(() => {
-    const unitCounts = new Map<string, number>();
+  const knownIngredients = useMemo(() => {
     const ingCounts = new Map<string, number>();
     for (const r of recipes) {
       for (const ing of r.ingredients) {
-        const u = ing.unit?.trim();
-        if (u) unitCounts.set(u, (unitCounts.get(u) ?? 0) + 1);
         const name = ing.name.trim();
         if (name && !isNonIngredientMetadata(name)) {
           const baseName = splitIngredientParts(ing).name;
@@ -197,19 +194,10 @@ export function App() {
         }
       }
     }
-    const mergedUnits = [...managedUnits];
-    for (const u of Array.from(unitCounts.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k)) {
-      if (!mergedUnits.some((m) => m.toLowerCase() === u.toLowerCase())) {
-        mergedUnits.push(u);
-      }
-    }
-    return {
-      knownUnits: mergedUnits,
-      knownIngredients: Array.from(ingCounts.entries())
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de'))
-        .map(([n]) => n),
-    };
-  }, [recipes, managedUnits]);
+    return Array.from(ingCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de'))
+      .map(([n]) => n);
+  }, [recipes]);
 
   useEffect(() => {
     try {
@@ -961,7 +949,7 @@ export function App() {
         {tab === 'recipes' && editingMode && (
           <RecipeEditor
             recipe={editingMode === 'edit' && selectedRecipe ? selectedRecipe : undefined}
-            knownUnits={knownUnits}
+            knownUnits={managedUnits}
             knownIngredients={knownIngredients}
             onSave={async (saved) => {
               await offlineDb.recipes.put(saved);
