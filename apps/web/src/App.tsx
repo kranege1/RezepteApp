@@ -747,7 +747,10 @@ export function App() {
   return (
     <div className="min-h-screen pb-28">
       {/* Kopfzeile */}
-      <header className="sticky top-0 z-20 bg-[#1F4235] text-white px-4 py-3 shadow-sm no-print">
+      <header
+        className="sticky top-0 z-20 bg-[#1F4235] text-white px-4 py-3 shadow-sm no-print"
+        style={{ paddingTop: 'calc(0.75rem + env(safe-area-inset-top, 0px))' }}
+      >
         <div className="max-w-4xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <BookOpen className="w-6 h-6 text-[#A7C4B5]" />
@@ -1660,7 +1663,10 @@ export function App() {
       <TimerBar />
 
       {/* Untere Tab-Leiste (iPhone-first) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-20 bg-white border-t border-gray-200 px-2 py-1 no-print">
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-20 bg-white border-t border-gray-200 px-2 py-1 no-print"
+        style={{ paddingBottom: 'calc(0.25rem + env(safe-area-inset-bottom, 0px))' }}
+      >
         <div className="max-w-xl mx-auto grid grid-cols-3 gap-1">
           <button
             onClick={() => {
