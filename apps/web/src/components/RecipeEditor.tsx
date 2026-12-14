@@ -458,8 +458,8 @@ export function RecipeEditor({
                   )
                 }
                 options={knownIngredients}
-                placeholder="Zutat (tippen zum Suchen…)"
-                className="flex-1 min-w-[140px]"
+                placeholder="Zutat (tippen…)"
+                className="w-36 sm:w-44 shrink-0"
                 maxItems={25}
               />
               <input
@@ -470,8 +470,8 @@ export function RecipeEditor({
                     ingredients.map((item) => (item.id === ing.id ? { ...item, note: e.target.value || undefined } : item))
                   )
                 }
-                placeholder="Zusatz (gehackt…)"
-                className="w-32 sm:w-40 px-2.5 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
+                placeholder="Zusatz (z. B. gehackt, klein…)"
+                className="flex-1 min-w-[140px] px-2.5 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
               />
               <div className="flex items-center gap-1">
                 <button
