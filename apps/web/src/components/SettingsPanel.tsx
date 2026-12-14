@@ -5,6 +5,7 @@ import {
   buildIngredientSearchTerm,
   isNonIngredientMetadata,
   normalizeIngredientKey,
+  splitIngredientParts,
 } from '../utils/ingredientHelper';
 import { collectSourceGroups, setCustomSourceLabel } from '../utils/sources';
 import type { CloudStatus } from '../utils/cloudSync';
@@ -95,13 +96,14 @@ export function SettingsPanel({
       for (const ing of r.ingredients) {
         const clean = ing.name.trim();
         if (!clean || isNonIngredientMetadata(clean)) continue;
-        const key = normalizeIngredientKey(clean);
+        const baseName = splitIngredientParts(ing).name;
+        const key = normalizeIngredientKey(baseName);
         if (!key || key.length < 2 || isNonIngredientMetadata(key)) continue;
         const existing = map.get(key);
         if (existing) {
           existing.count += 1;
         } else {
-          map.set(key, { key, label: buildIngredientSearchTerm(clean) || clean, count: 1 });
+          map.set(key, { key, label: buildIngredientSearchTerm(baseName) || baseName, count: 1 });
         }
       }
     }

@@ -1,4 +1,4 @@
-import { KITCHEN_SYNONYMS, type Recipe } from '@rezepte/shared';
+import { KITCHEN_SYNONYMS, type Ingredient, type Recipe } from '@rezepte/shared';
 
 const NON_INGREDIENT_PATTERN =
   /^(schwierigkeitsgrad|zubereitungszeit|ruhezeit|backzeit|kochzeit|gesamtzeit|brennwert|kalorien|nährwerte|verfasser|quelle|autor|kategorie|bewertung|wertung|zutaten|zubereitung|hinweis|anmerkung|bemerkung|tipp|achtung|merke|statt\s+|alternativ|mit\s+\w+|für\s+\d+|ergibt\s+\d+|ca\.?\s*\d+\s*min|portion|personen|http|www\.|gestr\s*tl|von$|und$|oder$|mit$|für$)/i;
@@ -203,4 +203,117 @@ export function buildRecipeImageSearchQuery(recipe: Recipe): string {
 
   const chosen = [...candidates, ...fallbackCandidates].slice(0, 1);
   return [cleanTitle, ...chosen].join(' ').trim();
+}
+
+export interface IngredientParts {
+  qtyText: string;
+  unit: string;
+  name: string;
+  note: string;
+}
+
+const LEADING_UNIT_RE =
+  /^(?:(geh\.?|gehäufte?r?|gestr\.?|gestrichene?r?|nußgr\.?|nussgr\.?|nußgroße?s?|nussgroße?s?|kl\.?|kleine?r?|gr\.?|große?r?|mittlere?r?)\s+)?(el|tl|esslöffel|teelöffel|st\.?|stk\.?|stück|stange|stangen|zehe|zehen|bund|zweig|zweige|scheibe|scheiben|becher|tasse|tassen|dose|dosen|glas|gläser|pck\.?|pkg\.?|packung|packerl|prise|pr\.?|msp\.?|messerspitze|handvoll|spritzer|schuss|würfel|blätter|blatt|tropfen|dag|kg|ml|g|l)\b\.?\s+/i;
+
+const LEADING_ADJ_RE =
+  /^(fein\s+|grob\s+|klein\s+|kl\.?\s+)?(gehackte[rns]?|getrocknete[rns]?|frische[rns]?|geriebene[rns]?|geschälte[rns]?|zerlassene[rns]?|geschmolzene[rns]?|weiche[rns]?|kalte[rns]?|warme[rns]?|lauwarme[rns]?|passierte[rns]?|geschrotete[rns]?|geröstete[rns]?|altbackene[rns]?|reife[rns]?|säuerliche[rns]?|mehligkochende[rns]?|festkochende[rns]?|vorwiegend\s+festkochende[rns]?|kleine[rns]?|große[rns]?|mittelgroße[rns]?)\s+/i;
+
+const TRAILING_NOTE_RE =
+  /\s+((?:kl\.?\s+|klein\s+|fein\s+|grob\s+|ganz\s+|frisch\s+)?(?:gehackt|verrieben|gerieben|geschnitten|gewürfelt|geschält|entkernt|geputzt|abgetropft|getrocknet|passiert|zerlassen|geschmolzen|gekocht|geröstet|aufgeschlagen|steif\s+geschlagen|halbiert|geviertelt|zerdrückt|zerkleinert)|in\s+(?:scheiben|würfel|würfeln|ringe|streifen|spalten|stücken)|nach\s+(?:geschmack|gusto|bedarf)|zum\s+(?:bestreuen|garnieren|braten|backen|wälzen|beträufeln|kochen|anrichten)|optional|eventuell|\+)$/i;
+
+/**
+ * Zerlegt eine Zutat sauber in Menge, Einheit, Zutat selbst und Zusatz (Note),
+ * auch bei älteren Importen ohne explizite Trennung.
+ */
+export function splitIngredientParts(ing: Ingredient, scaledQty?: number): IngredientParts {
+  let qtyText =
+    scaledQty !== undefined ? String(scaledQty) : (ing.displayQuantity ?? '').trim();
+  let unit = (ing.unit ?? '').trim();
+  let name = ing.name.trim();
+  const noteParts: string[] = [];
+
+  if (ing.note?.trim()) {
+    return {
+      qtyText,
+      unit,
+      name,
+      note: ing.note.trim(),
+    };
+  }
+
+  // "je 6 El Sojasauce +" -> qty="je 6", unit="EL"
+  const jeMatch = name.match(/^(je\s+\d+(?:[.,/]\d+)?)\s+(.*)$/i);
+  if (jeMatch && !qtyText) {
+    qtyText = jeMatch[1];
+    name = jeMatch[2].trim();
+  }
+
+  // Klammerzusätze am Ende oder in der Mitte -> Zusatz
+  name = name.replace(/\s*\(([^)]+)\)\s*/g, (_, inner: string) => {
+    if (inner.trim()) noteParts.push(inner.trim());
+    return ' ';
+  });
+  name = name.replace(/\s+/g, ' ').trim();
+
+  // "Knoblauchzehen ..." -> Einheit "Zehen", Zutat "Knoblauch"
+  const knoblauchMatch = name.match(/^knoblauch(zehen?)\b\s*(.*)$/i);
+  if (knoblauchMatch && !unit) {
+    unit = knoblauchMatch[1];
+    name = `Knoblauch${knoblauchMatch[2] ? ` ${knoblauchMatch[2]}` : ''}`.trim();
+  }
+
+  // Führende Einheit aus Name extrahieren, falls unit noch leer
+  if (!unit) {
+    const unitMatch = name.match(LEADING_UNIT_RE);
+    if (unitMatch) {
+      const mod = unitMatch[1] ? `${unitMatch[1].trim()} ` : '';
+      const rawU = unitMatch[2].trim();
+      const normU =
+        rawU.toLowerCase() === 'el'
+          ? 'EL'
+          : rawU.toLowerCase() === 'tl'
+            ? 'TL'
+            : /^st\.?$|^stk\.?$/i.test(rawU)
+              ? 'Stk.'
+              : rawU;
+      unit = `${mod}${normU}`.trim();
+      name = name.slice(unitMatch[0].length).trim();
+    }
+  }
+
+  // Komma-/Semikolon-Zusatz abtrennen (z. B. "Mehl, glatt")
+  const commaIdx = name.search(/[,;]/);
+  if (commaIdx > 1) {
+    const after = name.slice(commaIdx + 1).trim();
+    if (after) noteParts.push(after);
+    name = name.slice(0, commaIdx).trim();
+  }
+
+  // Nachgestellte Zubereitungshinweise abtrennen (z. B. "kl gehackt", "verrieben", "+")
+  let matchedTrail = true;
+  while (matchedTrail) {
+    const m = name.match(TRAILING_NOTE_RE);
+    if (m) {
+      const val = m[1].trim();
+      if (val && val !== '+') noteParts.unshift(val);
+      name = name.slice(0, name.length - m[0].length).trim();
+    } else {
+      matchedTrail = false;
+    }
+  }
+
+  // Vorangestellte Adjektive abtrennen (z. B. "gehackte Schalotte" -> Zutat "Schalotte", Zusatz "gehackt")
+  const adjMatch = name.match(LEADING_ADJ_RE);
+  if (adjMatch && name.slice(adjMatch[0].length).trim().length >= 3) {
+    const fullAdj = adjMatch[0].trim().replace(/e[rns]?$/i, (end) => (end.length > 1 ? 'e' : ''));
+    noteParts.unshift(fullAdj);
+    name = name.slice(adjMatch[0].length).trim();
+  }
+
+  return {
+    qtyText,
+    unit,
+    name: name || ing.name.trim(),
+    note: noteParts.join(', '),
+  };
 }

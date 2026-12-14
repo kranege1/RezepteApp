@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Plus, Save, Trash2, X } from 'lucide-react';
+import { splitIngredientParts } from '../utils/ingredientHelper';
 import {
   MAIN_CATEGORIES,
   SUB_CATEGORIES,
@@ -190,7 +191,16 @@ export function RecipeEditor({
   const [notes, setNotes] = useState(recipe?.notes ?? '');
   const [ingredients, setIngredients] = useState<Ingredient[]>(
     recipe?.ingredients.length
-      ? recipe.ingredients
+      ? recipe.ingredients.map((item) => {
+          if (item.note || item.unit) return item;
+          const parts = splitIngredientParts(item);
+          return {
+            ...item,
+            unit: parts.unit || item.unit,
+            name: parts.name || item.name,
+            note: parts.note || item.note,
+          };
+        })
       : [{ id: crypto.randomUUID(), recipeId, position: 0, name: '', optional: false }]
   );
   const [steps, setSteps] = useState<Step[]>(
@@ -449,8 +459,19 @@ export function RecipeEditor({
                 }
                 options={knownIngredients}
                 placeholder="Zutat (tippen zum Suchen…)"
-                className="flex-1 min-w-[160px]"
+                className="flex-1 min-w-[140px]"
                 maxItems={25}
+              />
+              <input
+                type="text"
+                value={ing.note ?? ''}
+                onChange={(e) =>
+                  setIngredients(
+                    ingredients.map((item) => (item.id === ing.id ? { ...item, note: e.target.value || undefined } : item))
+                  )
+                }
+                placeholder="Zusatz (gehackt…)"
+                className="w-32 sm:w-40 px-2.5 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
               />
               <div className="flex items-center gap-1">
                 <button

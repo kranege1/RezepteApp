@@ -32,6 +32,7 @@ import {
   buildRecipeImageSearchQuery,
   isNonIngredientMetadata,
   normalizeIngredientKey,
+  splitIngredientParts,
 } from './utils/ingredientHelper';
 import {
   deleteIngredientIconFromCloud,
@@ -191,7 +192,8 @@ export function App() {
         if (u) unitCounts.set(u, (unitCounts.get(u) ?? 0) + 1);
         const name = ing.name.trim();
         if (name && !isNonIngredientMetadata(name)) {
-          ingCounts.set(name, (ingCounts.get(name) ?? 0) + 1);
+          const baseName = splitIngredientParts(ing).name;
+          if (baseName) ingCounts.set(baseName, (ingCounts.get(baseName) ?? 0) + 1);
         }
       }
     }
@@ -1424,19 +1426,23 @@ export function App() {
                     const scaled =
                       ing.quantity !== undefined ? Math.round(ing.quantity * (servings / base) * 100) / 100 : undefined;
                     const isEditing = editingIngId === ing.id;
-                    const hasQty = scaled !== undefined || Boolean(ing.displayQuantity);
-                    const ingIconUrl = iconByIngKey.get(normalizeIngredientKey(ing.name));
+                    const parts = splitIngredientParts(ing, scaled);
+                    const hasQty = Boolean(parts.qtyText);
+                    const ingIconUrl = iconByIngKey.get(normalizeIngredientKey(parts.name));
+                    const anyHasIcon = selectedRecipe.ingredients.some((i) =>
+                      iconByIngKey.has(normalizeIngredientKey(splitIngredientParts(i).name))
+                    );
                     return (
                       <li
                         key={ing.id}
                         onContextMenu={(e) => {
                           e.preventDefault();
-                          openIngredientIconSearch(ing.name);
+                          openIngredientIconSearch(parts.name);
                         }}
                         onTouchStart={() => {
                           if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                           longPressTimerRef.current = setTimeout(() => {
-                            openIngredientIconSearch(ing.name);
+                            openIngredientIconSearch(parts.name);
                           }, 550);
                         }}
                       onTouchEnd={() => {
@@ -1448,7 +1454,7 @@ export function App() {
                       className="py-2 flex flex-col gap-2 text-sm sm:text-base select-none sm:select-text"
                       title="Rechtsklick oder lange antippen, um ein anderes Bildchen zu wählen"
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5 sm:gap-3">
                         {ingIconUrl ? (
                           <button
                             type="button"
@@ -1458,26 +1464,35 @@ export function App() {
                           >
                             <img
                               src={ingIconUrl}
-                              alt={ing.name}
+                              alt={parts.name}
                               className={`w-10 h-10 rounded-full object-cover border border-gray-200 bg-[#EEF3F0] transition-transform duration-150 hover:scale-[2.4] hover:z-30 hover:shadow-xl relative ${
                                 zoomedIngKey === ing.id ? 'scale-[2.6] z-30 shadow-xl ring-2 ring-[#1F4235]' : ''
                               }`}
                             />
                           </button>
                         ) : (
-                          selectedRecipe.ingredients.some((i) => iconByIngKey.has(normalizeIngredientKey(i.name))) && (
-                            <span className="w-10 h-10 shrink-0" aria-hidden="true" />
-                          )
+                          anyHasIcon && <span className="w-10 h-10 shrink-0" aria-hidden="true" />
                         )}
                         <span
-                          className={`font-semibold min-w-[85px] ${
+                          className={`font-semibold w-12 sm:w-14 text-right tabular-nums shrink-0 ${
                             ing.isEnriched ? 'text-blue-700' : 'text-[#1F4235]'
                           }`}
                         >
                           {ing.isEnriched && '+ '}
-                          {scaled !== undefined ? `${scaled} ${ing.unit ?? ''}` : ing.displayQuantity ?? ''}
+                          {parts.qtyText}
                         </span>
-                        <span className="flex-1">{ing.name}</span>
+                        <span
+                          className={`w-16 sm:w-20 shrink-0 text-sm truncate ${
+                            ing.isEnriched ? 'text-blue-700 font-medium' : 'text-[#1F4235]/85 font-medium'
+                          }`}
+                          title={parts.unit || undefined}
+                        >
+                          {parts.unit}
+                        </span>
+                        <div className="flex-1 min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <span className="font-medium text-[#1A241E]">{parts.name}</span>
+                          {parts.note && <span className="text-xs sm:text-sm text-gray-500">{parts.note}</span>}
+                        </div>
                         {!hasQty && !isEditing && (
                           <button
                             onClick={() => {
