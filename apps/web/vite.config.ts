@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
+import { searchCaloriesOnline } from '../../packages/shared/src/calorieSearch.ts';
 
 function resolveAppVersion(): string {
   const envSha = (
@@ -162,6 +163,23 @@ function localImageSearchPlugin(): Plugin {
   return {
     name: 'local-image-search',
     configureServer(server) {
+      server.middlewares.use('/api/calories/search', async (req, res) => {
+        try {
+          const url = new URL(req.url || '', 'http://localhost');
+          const q = url.searchParams.get('q')?.trim() || '';
+          if (!q) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Suchbegriff fehlt', results: [] }));
+            return;
+          }
+          const results = await searchCaloriesOnline(q);
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ query: q, results }));
+        } catch (err) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ error: (err as Error).message, results: [] }));
+        }
+      });
       server.middlewares.use('/api/images/search', async (req, res) => {
         try {
           const url = new URL(req.url || '', 'http://localhost');

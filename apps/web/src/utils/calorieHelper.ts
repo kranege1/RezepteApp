@@ -1,5 +1,16 @@
-import type { Ingredient, Recipe } from '@rezepte/shared';
+import type { Ingredient, OnlineCalorieCandidate, Recipe } from '@rezepte/shared';
 import { normalizeIngredientKey, splitIngredientParts } from './ingredientHelper';
+
+export async function fetchOnlineCalories(query: string): Promise<OnlineCalorieCandidate[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const res = await fetch(`/api/calories/search?q=${encodeURIComponent(q)}`, {
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error(`Kalorien-Suche fehlgeschlagen (${res.status})`);
+  const data = (await res.json()) as { results?: OnlineCalorieCandidate[] };
+  return data.results ?? [];
+}
 
 export interface CalorieEntry {
   kcalPer100: number;

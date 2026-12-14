@@ -37,6 +37,7 @@ import {
 import {
   calculateIngredientCalories,
   calculateRecipeCalories,
+  lookupCalorieEntry,
   type CalorieEntry,
   type CalorieOverrideMap,
 } from './utils/calorieHelper';
@@ -53,6 +54,7 @@ import {
   type CloudStatus,
 } from './utils/cloudSync';
 import { CookMode } from './components/CookMode';
+import { CalorieLookupModal } from './components/CalorieLookupModal';
 import { BatchImageImporter } from './components/BatchImageImporter';
 import { BatchIngredientIconImporter } from './components/BatchIngredientIconImporter';
 import { ImportWizard } from './components/ImportWizard';
@@ -80,6 +82,7 @@ export function App() {
   const [photoPasteMsg, setPhotoPasteMsg] = useState<string | null>(null);
   const [managedUnits, setManagedUnits] = useState<string[]>(() => loadManagedUnits());
   const [calorieOverrides, setCalorieOverrides] = useState<CalorieOverrideMap>({});
+  const [calorieModalTarget, setCalorieModalTarget] = useState<{ key: string; label: string } | null>(null);
   const [sourcesVersion, setSourcesVersion] = useState(0);
   const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
 
@@ -1595,21 +1598,9 @@ export function App() {
                           !isEditing && (
                             <button
                               type="button"
-                              onClick={() => {
-                                const raw = window.prompt(
-                                  `Kalorien pro 100 g/ml für „${parts.name}“ eingeben (z. B. 250):`,
-                                  ingCal.entry ? String(ingCal.entry.kcalPer100) : ''
-                                );
-                                if (raw === null) return;
-                                const val = Number.parseFloat(raw.replace(',', '.'));
-                                if (!Number.isFinite(val) || val < 0) return;
-                                void updateCalorieOverride(ingCal.key, {
-                                  kcalPer100: Math.round(val),
-                                  ...(ingCal.entry?.gramsPerPiece ? { gramsPerPiece: ingCal.entry.gramsPerPiece } : {}),
-                                });
-                              }}
+                              onClick={() => setCalorieModalTarget({ key: ingCal.key, label: parts.name })}
                               className="no-print text-[11px] text-gray-400 hover:text-[#1F4235] px-1.5 py-0.5 rounded border border-dashed border-gray-300 min-h-0 shrink-0"
-                              title="Kalorien pro 100 g/ml hinterlegen"
+                              title="Kalorien im Internet suchen oder eintragen"
                             >
                               + kcal
                             </button>
@@ -2012,6 +2003,18 @@ export function App() {
             setCookModeOpen(false);
             loadData();
           }}
+        />
+      )}
+
+      {calorieModalTarget && (
+        <CalorieLookupModal
+          ingKey={calorieModalTarget.key}
+          label={calorieModalTarget.label}
+          currentEntry={lookupCalorieEntry(calorieModalTarget.label, calorieOverrides).entry}
+          hasOverride={Boolean(calorieOverrides[calorieModalTarget.key])}
+          isOnline={isOnline}
+          onSave={updateCalorieOverride}
+          onClose={() => setCalorieModalTarget(null)}
         />
       )}
     </div>

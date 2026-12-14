@@ -3,7 +3,7 @@ import { cors } from 'hono/cors';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
 import { desc, eq } from 'drizzle-orm';
-import { ALL_CATEGORIES, analyzeImport } from '@rezepte/shared';
+import { ALL_CATEGORIES, analyzeImport, searchCaloriesOnline } from '@rezepte/shared';
 import type { Recipe } from '@rezepte/shared';
 import * as schema from './db/schema.ts';
 import {
@@ -510,6 +510,17 @@ app.get('/api/export/:format', async (c) => {
     });
   }
   return c.json({ error: 'Unbekanntes Exportformat.' }, 400);
+});
+
+app.get('/api/calories/search', async (c) => {
+  const q = c.req.query('q')?.trim() || '';
+  if (!q) return c.json({ error: 'Suchbegriff fehlt', results: [] }, 400);
+  try {
+    const results = await searchCaloriesOnline(q);
+    return c.json({ query: q, results });
+  } catch (err) {
+    return c.json({ error: (err as Error).message, results: [] }, 500);
+  }
 });
 
 app.get('/api/images/search', async (c) => {
