@@ -2,17 +2,34 @@ import { execSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
 
 function resolveAppVersion(): string {
-  const envSha = (process.env.WORKERS_CI_COMMIT_SHA || process.env.CF_PAGES_COMMIT_SHA || '').slice(0, 7);
+  const envSha = (
+    process.env.WORKERS_CI_COMMIT_SHA ||
+    process.env.CF_PAGES_COMMIT_SHA ||
+    process.env.GITHUB_SHA ||
+    ''
+  ).slice(0, 7);
+  let sha = envSha;
+  try {
+    if (!sha) {
+      sha = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
+    }
+  } catch {
+    // ignore
+  }
   try {
     const count = Number(execSync('git rev-list --count HEAD', { encoding: 'utf8' }).trim());
-    const sha = envSha || execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
     if (Number.isFinite(count) && count > 1) {
-      return `V1.${count} (${sha})`;
+      return `V1.${count}${sha ? ` (${sha})` : ''}`;
     }
-    return sha ? `V1.5 (${sha})` : 'V1.5';
   } catch {
-    return envSha ? `V1.5 (${envSha})` : 'V1.5';
+    // ignore shallow or missing git
   }
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${String(now.getFullYear()).slice(-2)}${pad(now.getMonth() + 1)}${pad(now.getDate())}.${pad(
+    now.getHours()
+  )}${pad(now.getMinutes())}`;
+  return `V1.${stamp}${sha ? ` (${sha})` : ''}`;
 }
 
 const APP_VERSION = resolveAppVersion();
@@ -267,6 +284,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,png,webp}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       },
