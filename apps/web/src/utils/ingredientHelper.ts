@@ -430,3 +430,123 @@ export function migrateIngredientsToSchema(recipes: Recipe[]): IngredientMigrati
     unparsedItems,
   };
 }
+
+export interface UnitUnificationSuggestion {
+  fromUnit: string;
+  toUnit: string;
+  extraNote?: string;
+  affectedRecipes: number;
+  affectedIngredients: number;
+}
+
+const CANONICAL_UNIT_RULES: Array<{
+  pattern: RegExp;
+  toUnit: string;
+  extraNote?: string;
+}> = [
+  { pattern: /^zehen$/i, toUnit: 'Zehe' },
+  { pattern: /^scheiben$/i, toUnit: 'Scheibe' },
+  { pattern: /^pr\.?$/i, toUnit: 'Prise' },
+  { pattern: /^msp\.?$/i, toUnit: 'Msp.' },
+  { pattern: /^st\.?$|^stk\.?$/i, toUnit: 'Stück' },
+  { pattern: /^tassen$/i, toUnit: 'Tasse' },
+  { pattern: /^zweige$/i, toUnit: 'Zweig' },
+  { pattern: /^blätter$/i, toUnit: 'Blatt' },
+  { pattern: /^dosen$/i, toUnit: 'Dose' },
+  { pattern: /^gläser$/i, toUnit: 'Glas' },
+  { pattern: /^stangen$/i, toUnit: 'Stange' },
+  { pattern: /^becher$/i, toUnit: 'Becher' },
+  { pattern: /^esslöffel$/i, toUnit: 'EL' },
+  { pattern: /^teelöffel$/i, toUnit: 'TL' },
+  { pattern: /^el$/i, toUnit: 'EL' },
+  { pattern: /^tl$/i, toUnit: 'TL' },
+  { pattern: /^pck\.?$|^packung$|^packerl$/i, toUnit: 'Pkg.' },
+  { pattern: /^(?:geh\.?|gehäufte?r?)\s*el$/i, toUnit: 'EL', extraNote: 'gehäuft' },
+  { pattern: /^(?:geh\.?|gehäufte?r?)\s*tl$/i, toUnit: 'TL', extraNote: 'gehäuft' },
+  { pattern: /^(?:gestr\.?|gestrichene?r?)\s*el$/i, toUnit: 'EL', extraNote: 'gestrichen' },
+  { pattern: /^(?:gestr\.?|gestrichene?r?)\s*tl$/i, toUnit: 'TL', extraNote: 'gestrichen' },
+  { pattern: /^(?:kl\.?|kleine?r?)\s*(?:st\.?|stk\.?|stück)$/i, toUnit: 'Stück', extraNote: 'klein' },
+  { pattern: /^(?:gr\.?|große?r?)\s*(?:st\.?|stk\.?|stück)$/i, toUnit: 'Stück', extraNote: 'groß' },
+  { pattern: /^(?:kl\.?|kleine?r?)\s*(?:pck\.?|pkg\.?)$/i, toUnit: 'Pkg.', extraNote: 'klein' },
+  { pattern: /^(?:kl\.?|kleine?r?)\s*dose$/i, toUnit: 'Dose', extraNote: 'klein' },
+];
+
+export function findUnitUnificationSuggestions(recipes: Recipe[]): UnitUnificationSuggestion[] {
+  const map = new Map<string, UnitUnificationSuggestion & { recipeIds: Set<string> }>();
+
+  for (const r of recipes) {
+    if (r.status === 'deleted') continue;
+    for (const ing of r.ingredients) {
+      const rawUnit = ing.unit?.trim();
+      if (!rawUnit) continue;
+      for (const rule of CANONICAL_UNIT_RULES) {
+        if (rule.pattern.test(rawUnit) && (rawUnit !== rule.toUnit || rule.extraNote)) {
+          const key = `${rawUnit}__${rule.toUnit}__${rule.extraNote ?? ''}`;
+          const existing = map.get(key);
+          if (existing) {
+            existing.affectedIngredients += 1;
+            existing.recipeIds.add(r.id);
+            existing.affectedRecipes = existing.recipeIds.size;
+          } else {
+            map.set(key, {
+              fromUnit: rawUnit,
+              toUnit: rule.toUnit,
+              extraNote: rule.extraNote,
+              affectedRecipes: 1,
+              affectedIngredients: 1,
+              recipeIds: new Set([r.id]),
+            });
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return Array.from(map.values())
+    .map(({ recipeIds: _ids, ...rest }) => rest)
+    .sort((a, b) => b.affectedRecipes - a.affectedRecipes || a.fromUnit.localeCompare(b.fromUnit, 'de'));
+}
+
+export function applyUnitReplacements(
+  recipes: Recipe[],
+  replacements: Array<{ fromUnit: string; toUnit: string; extraNote?: string }>
+): Recipe[] {
+  const byFrom = new Map(replacements.map((rep) => [rep.fromUnit.trim(), rep]));
+  const updated: Recipe[] = [];
+  const now = new Date().toISOString();
+
+  for (const r of recipes) {
+    if (r.status === 'deleted') continue;
+    let changed = false;
+    const nextIngredients = r.ingredients.map((ing) => {
+      const u = ing.unit?.trim();
+      if (!u) return ing;
+      const rep = byFrom.get(u);
+      if (!rep) return ing;
+      changed = true;
+      const nextNote = rep.extraNote
+        ? ing.note?.trim()
+          ? ing.note.toLowerCase().includes(rep.extraNote.toLowerCase())
+            ? ing.note
+            : `${rep.extraNote}, ${ing.note}`
+          : rep.extraNote
+        : ing.note;
+      return {
+        ...ing,
+        unit: rep.toUnit.trim() || undefined,
+        note: nextNote,
+      };
+    });
+    if (changed) {
+      updated.push({
+        ...r,
+        ingredients: nextIngredients,
+        version: (r.version ?? 1) + 1,
+        updatedAt: now,
+      });
+    }
+  }
+
+  return updated;
+}

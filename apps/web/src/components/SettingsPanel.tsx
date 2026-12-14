@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Globe, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { Recipe } from '@rezepte/shared';
 import {
+  applyUnitReplacements,
   buildIngredientSearchTerm,
+  findUnitUnificationSuggestions,
   isNonIngredientMetadata,
   migrateIngredientsToSchema,
   normalizeIngredientKey,
@@ -94,6 +96,13 @@ export function SettingsPanel({
   const [pinSavedMsg, setPinSavedMsg] = useState<string | null>(null);
   const [migrating, setMigrating] = useState(false);
   const [migrationReport, setMigrationReport] = useState<IngredientMigrationSummary | null>(null);
+  const [unifyMsg, setUnifyMsg] = useState<string | null>(null);
+  const [manualFromUnit, setManualFromUnit] = useState('');
+  const [manualToUnit, setManualToUnit] = useState('');
+  const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const unitSuggestions = useMemo(() => findUnitUnificationSuggestions(recipes), [recipes]);
 
   const unitRecipeCounts = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
@@ -330,6 +339,156 @@ export function SettingsPanel({
               </div>
             )}
           </div>
+
+          {/* Einheiten vereinheitlichen */}
+          <div className="pt-3 border-t border-gray-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-sm text-[#1A241E]">
+                  Einheiten vereinheitlichen ({unitSuggestions.length} Vorschläge)
+                </h4>
+                <p className="text-xs text-gray-500">
+                  Fasst Schreibvarianten (z. B. „geh TL“, „gehäufter TL“ → „TL“ + Zusatz „gehäuft“) in allen betroffenen Rezepten zusammen.
+                </p>
+              </div>
+              {unitSuggestions.length > 0 && (
+                <button
+                  type="button"
+                  disabled={migrating}
+                  onClick={async () => {
+                    setMigrating(true);
+                    setUnifyMsg(null);
+                    try {
+                      const updated = applyUnitReplacements(recipes, unitSuggestions);
+                      if (updated.length > 0) {
+                        await onMigrateIngredients(updated);
+                      }
+                      setUnifyMsg(`${updated.length} Rezepte mit ${unitSuggestions.length} Ersetzungen vereinheitlicht.`);
+                    } finally {
+                      setMigrating(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-bold disabled:opacity-50 min-h-0"
+                >
+                  Alle {unitSuggestions.length} Vorschläge anwenden
+                </button>
+              )}
+            </div>
+
+            {unifyMsg && (
+              <p className="text-xs font-medium text-[#1F4235] bg-[#EEF3F0] border border-[#DCE4DF] px-3 py-2 rounded-xl">
+                {unifyMsg}
+              </p>
+            )}
+
+            {unitSuggestions.length > 0 ? (
+              <ul className="divide-y divide-gray-100 max-h-64 overflow-y-auto rounded-xl border border-gray-200 bg-[#F7F8F6] px-3">
+                {unitSuggestions.map((sug) => (
+                  <li
+                    key={`${sug.fromUnit}-${sug.toUnit}-${sug.extraNote ?? ''}`}
+                    className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-white border border-gray-300 font-mono text-xs">
+                        {sug.fromUnit}
+                      </span>
+                      <span className="text-gray-400">→</span>
+                      <span className="px-2 py-0.5 rounded bg-[#EEF3F0] border border-[#C8D7CE] font-semibold text-[#1F4235] text-xs">
+                        {sug.toUnit}
+                      </span>
+                      {sug.extraNote && (
+                        <span className="text-xs text-gray-600">+ Zusatz „{sug.extraNote}“</span>
+                      )}
+                      <span className="text-xs text-gray-500 ml-1">
+                        ({sug.affectedRecipes} {sug.affectedRecipes === 1 ? 'Rezept' : 'Rezepte'})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={migrating}
+                      onClick={async () => {
+                        setMigrating(true);
+                        setUnifyMsg(null);
+                        try {
+                          const updated = applyUnitReplacements(recipes, [sug]);
+                          if (updated.length > 0) {
+                            await onMigrateIngredients(updated);
+                          }
+                          setUnifyMsg(
+                            `„${sug.fromUnit}“ → „${sug.toUnit}“ in ${updated.length} ${
+                              updated.length === 1 ? 'Rezept' : 'Rezepten'
+                            } ersetzt.`
+                          );
+                        } finally {
+                          setMigrating(false);
+                        }
+                      }}
+                      className="px-3 py-1 rounded-lg bg-white border border-gray-300 text-xs font-semibold text-[#1F4235] hover:bg-[#EEF3F0] min-h-0"
+                    >
+                      Ersetzen
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-gray-500">Alle erkannten Schreibvarianten sind bereits vereinheitlicht.</p>
+            )}
+
+            {/* Manuelle Einheit-Ersetzung */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <select
+                value={manualFromUnit}
+                onChange={(e) => setManualFromUnit(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-gray-300 text-xs bg-white min-h-0"
+                aria-label="Alte Einheit wählen"
+              >
+                <option value="">Einheit wählen…</option>
+                {Array.from(unitRecipeCounts.values())
+                  .sort((a, b) => b.count - a.count)
+                  .map((u) => (
+                    <option key={u.label} value={u.label}>
+                      {u.label} ({u.count} Rezepte)
+                    </option>
+                  ))}
+              </select>
+              <span className="text-xs text-gray-400">→</span>
+              <input
+                type="text"
+                value={manualToUnit}
+                onChange={(e) => setManualToUnit(e.target.value)}
+                placeholder="Neue Einheit (z. B. EL)"
+                className="w-40 px-2.5 py-1.5 rounded-lg border border-gray-300 text-xs bg-white min-h-0"
+              />
+              <button
+                type="button"
+                disabled={migrating || !manualFromUnit || !manualToUnit.trim()}
+                onClick={async () => {
+                  setMigrating(true);
+                  setUnifyMsg(null);
+                  try {
+                    const updated = applyUnitReplacements(recipes, [
+                      { fromUnit: manualFromUnit, toUnit: manualToUnit.trim() },
+                    ]);
+                    if (updated.length > 0) {
+                      await onMigrateIngredients(updated);
+                    }
+                    setUnifyMsg(
+                      `„${manualFromUnit}“ → „${manualToUnit.trim()}“ in ${updated.length} ${
+                        updated.length === 1 ? 'Rezept' : 'Rezepten'
+                      } ersetzt.`
+                    );
+                    setManualFromUnit('');
+                    setManualToUnit('');
+                  } finally {
+                    setMigrating(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#EEF3F0] border border-[#C8D7CE] text-[#1F4235] text-xs font-semibold disabled:opacity-50 min-h-0"
+              >
+                Manuell ersetzen
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -379,19 +538,54 @@ export function SettingsPanel({
           <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
             {filteredIngredients.slice(0, 150).map((item) => {
               const iconUrl = iconByIngKey.get(item.key);
+              const isZoomed = zoomedIngKey === item.key;
               return (
-                <div key={item.key} className="py-2.5 flex items-center justify-between gap-3">
+                <div
+                  key={item.key}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    onSearchIngredientIcon(item.label);
+                  }}
+                  onTouchStart={() => {
+                    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                    longPressTimerRef.current = setTimeout(() => {
+                      onSearchIngredientIcon(item.label);
+                    }, 550);
+                  }}
+                  onTouchEnd={() => {
+                    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                  }}
+                  onTouchMove={() => {
+                    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                  }}
+                  title="Klick aufs Bild vergrößert • Rechtsklick / lange antippen: neu definieren"
+                  className="py-2.5 flex items-center justify-between gap-3"
+                >
                   <div className="flex items-center gap-3 min-w-0">
                     {iconUrl ? (
-                      <img
-                        src={iconUrl}
-                        alt={item.label}
-                        className="w-10 h-10 rounded-full object-cover border border-[#DCE4DF] shrink-0"
-                      />
+                      <button
+                        type="button"
+                        onClick={() => setZoomedIngKey((prev) => (prev === item.key ? null : item.key))}
+                        className="relative shrink-0 min-h-0 p-0 rounded-full focus:outline-none"
+                        title="Bild vergrößern (Rechtsklick: neu definieren)"
+                      >
+                        <img
+                          src={iconUrl}
+                          alt={item.label}
+                          className={`w-10 h-10 rounded-full object-cover border border-[#DCE4DF] transition-transform duration-150 hover:scale-[2.3] hover:z-30 hover:shadow-xl relative ${
+                            isZoomed ? 'scale-[2.6] z-30 shadow-xl ring-2 ring-[#1F4235]' : ''
+                          }`}
+                        />
+                      </button>
                     ) : (
-                      <div className="w-10 h-10 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center text-xs text-gray-400 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => isOnline && onSearchIngredientIcon(item.label)}
+                        className="w-10 h-10 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center text-xs text-gray-400 shrink-0 hover:bg-[#EEF3F0] min-h-0"
+                        title="Bildchen suchen"
+                      >
                         —
-                      </div>
+                      </button>
                     )}
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-[#1A241E] truncate">{item.label}</div>
