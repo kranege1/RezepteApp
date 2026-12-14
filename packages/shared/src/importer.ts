@@ -211,6 +211,11 @@ export function parseIngredientsBlock(
       continue;
     }
 
+    // Skip legacy "nicht im Access" markers completely
+    if (/nicht\s*im\s*access/i.test(line)) {
+      continue;
+    }
+
     // Move legacy cooking dates ("10.12.97", "00") and note lines ("Statt ... -> ...") to notes instead of ingredients
     if (/^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(line) || /^\d{2}$/.test(line) || /^statt\s+/i.test(line) || /->|=>/.test(line)) {
       tipLines.push(line);

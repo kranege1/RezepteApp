@@ -1,7 +1,7 @@
 import { KITCHEN_SYNONYMS, type Ingredient, type Recipe } from '@rezepte/shared';
 
 const NON_INGREDIENT_PATTERN =
-  /^(schwierigkeitsgrad|zubereitungszeit|ruhezeit|backzeit|kochzeit|gesamtzeit|brennwert|kalorien|nährwerte|verfasser|quelle|autor|kategorie|bewertung|wertung|zutaten|zubereitung|hinweis|anmerkung|bemerkung|tipp|achtung|merke|statt\s+|alternativ|mit\s+\w+|für\s+\d+|ergibt\s+\d+|ca\.?\s*\d+\s*min|portion|personen|http|www\.|gestr\s*tl|von$|und$|oder$|mit$|für$)/i;
+  /^(schwierigkeitsgrad|zubereitungszeit|ruhezeit|backzeit|kochzeit|gesamtzeit|brennwert|kalorien|nährwerte|verfasser|quelle|autor|kategorie|bewertung|wertung|zutaten|zubereitung|hinweis|anmerkung|bemerkung|tipp|achtung|merke|statt\s+|alternativ|nicht\s+im\s+access|mit\s+\w+|für\s+\d+|ergibt\s+\d+|ca\.?\s*\d+\s*min|portion|personen|http|www\.|gestr\s*tl|von$|und$|oder$|mit$|für$)/i;
 
 export function isNonIngredientMetadata(rawName: string): boolean {
   const trimmed = rawName.trim();
@@ -362,7 +362,12 @@ export function migrateIngredientsToSchema(recipes: Recipe[]): IngredientMigrati
   for (const r of recipes) {
     if (r.status === 'deleted') continue;
     let recipeChanged = false;
-    const nextIngredients = r.ingredients.map((ing) => {
+    const filteredSource = r.ingredients.filter((ing) => !/nicht\s*im\s*access/i.test(ing.name));
+    if (filteredSource.length !== r.ingredients.length) {
+      recipeChanged = true;
+      changedIngredients += r.ingredients.length - filteredSource.length;
+    }
+    const nextIngredients = filteredSource.map((ing) => {
       totalIngredients += 1;
       if (isNonIngredientMetadata(ing.name) && ing.quantity === undefined && !ing.displayQuantity) {
         unparsedItems.push({

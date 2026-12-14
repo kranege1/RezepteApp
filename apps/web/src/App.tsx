@@ -1628,7 +1628,13 @@ export function App() {
 
             {(() => {
               const metaLines = selectedRecipe.ingredients
-                .filter((ing) => ing.quantity === undefined && !ing.displayQuantity && isNonIngredientMetadata(ing.name))
+                .filter(
+                  (ing) =>
+                    ing.quantity === undefined &&
+                    !ing.displayQuantity &&
+                    isNonIngredientMetadata(ing.name) &&
+                    !/nicht\s*im\s*access/i.test(ing.name)
+                )
                 .map((ing) => ing.name.trim());
               const dateLines = metaLines.filter((l) => /^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(l) || /^\d{2}$/.test(l));
               const noteLines = metaLines.filter((l) => !/^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(l) && !/^\d{2}$/.test(l));
