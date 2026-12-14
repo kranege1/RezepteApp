@@ -294,9 +294,11 @@ export function SettingsPanel({
           <div className="pt-3 border-t border-gray-100 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 className="font-bold text-sm text-[#1A241E]">Zutaten dauerhaft ins 5-teilige Schema zerlegen</h4>
+                <h4 className="font-bold text-sm text-[#1A241E]">
+                  Zutaten ins 5-teilige Schema zerlegen &amp; vereinheitlichen
+                </h4>
                 <p className="text-xs text-gray-500">
-                  Extrahiert Menge, Einheit, Zutat und Zusatz aus älteren Rezepttexten und speichert sie sauber in der Datenbank &amp; Cloud.
+                  Extrahiert Menge, Einheit, Zutat und Zusatz aus älteren Rezepttexten und vereinheitlicht Schreibvarianten in einem Schritt.
                 </p>
               </div>
               <button
@@ -304,19 +306,29 @@ export function SettingsPanel({
                 disabled={migrating || recipes.length === 0}
                 onClick={async () => {
                   setMigrating(true);
+                  setUnifyMsg(null);
                   try {
                     const summary = migrateIngredientsToSchema(recipes);
-                    if (summary.updatedRecipes.length > 0) {
-                      await onMigrateIngredients(summary.updatedRecipes);
+                    const updatedMap = new Map(summary.updatedRecipes.map((r) => [r.id, r]));
+                    const afterSplit = recipes.map((r) => updatedMap.get(r.id) ?? r);
+                    const suggestions = findUnitUnificationSuggestions(afterSplit);
+                    const unified = suggestions.length > 0 ? applyUnitReplacements(afterSplit, suggestions) : [];
+                    for (const u of unified) updatedMap.set(u.id, u);
+                    const allUpdated = Array.from(updatedMap.values());
+                    if (allUpdated.length > 0) {
+                      await onMigrateIngredients(allUpdated);
                     }
-                    setMigrationReport(summary);
+                    setMigrationReport({ ...summary, updatedRecipes: allUpdated });
+                    if (unified.length > 0) {
+                      setUnifyMsg(`${unified.length} Rezepte mit ${suggestions.length} Einheiten-Varianten vereinheitlicht.`);
+                    }
                   } finally {
                     setMigrating(false);
                   }
                 }}
                 className="px-4 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-bold disabled:opacity-50"
               >
-                {migrating ? 'Zerlege & speichere…' : 'Jetzt alle Rezepte zerlegen'}
+                {migrating ? 'Zerlege & vereinheitliche…' : 'Jetzt zerlegen & vereinheitlichen'}
               </button>
             </div>
 

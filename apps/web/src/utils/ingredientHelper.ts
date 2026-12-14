@@ -477,7 +477,7 @@ export function findUnitUnificationSuggestions(recipes: Recipe[]): UnitUnificati
   for (const r of recipes) {
     if (r.status === 'deleted') continue;
     for (const ing of r.ingredients) {
-      const rawUnit = ing.unit?.trim();
+      const rawUnit = (ing.unit || splitIngredientParts(ing).unit || '').trim();
       if (!rawUnit) continue;
       for (const rule of CANONICAL_UNIT_RULES) {
         if (rule.pattern.test(rawUnit) && (rawUnit !== rule.toUnit || rule.extraNote)) {
@@ -520,21 +520,29 @@ export function applyUnitReplacements(
     if (r.status === 'deleted') continue;
     let changed = false;
     const nextIngredients = r.ingredients.map((ing) => {
-      const u = ing.unit?.trim();
+      const parts = !ing.unit ? splitIngredientParts(ing) : null;
+      const u = (ing.unit || parts?.unit || '').trim();
       if (!u) return ing;
       const rep = byFrom.get(u);
       if (!rep) return ing;
       changed = true;
+      const baseQty = ing.quantity ?? parts?.quantity;
+      const baseDisplayQty = ing.displayQuantity || parts?.qtyText || undefined;
+      const baseName = parts ? parts.name : ing.name;
+      const baseNote = (ing.note || parts?.note || '').trim();
       const nextNote = rep.extraNote
-        ? ing.note?.trim()
-          ? ing.note.toLowerCase().includes(rep.extraNote.toLowerCase())
-            ? ing.note
-            : `${rep.extraNote}, ${ing.note}`
+        ? baseNote
+          ? baseNote.toLowerCase().includes(rep.extraNote.toLowerCase())
+            ? baseNote
+            : `${rep.extraNote}, ${baseNote}`
           : rep.extraNote
-        : ing.note;
+        : baseNote || undefined;
       return {
         ...ing,
+        quantity: baseQty,
+        displayQuantity: baseDisplayQty,
         unit: rep.toUnit.trim() || undefined,
+        name: baseName,
         note: nextNote,
       };
     });
