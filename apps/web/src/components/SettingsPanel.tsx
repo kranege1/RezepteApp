@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { BookOpen, Globe, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Globe, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { Recipe } from '@rezepte/shared';
 import {
   applyUnitReplacements,
@@ -8,6 +8,7 @@ import {
   isNonIngredientMetadata,
   migrateIngredientsToSchema,
   normalizeIngredientKey,
+  renameIngredientInRecipes,
   splitIngredientParts,
   type IngredientMigrationSummary,
 } from '../utils/ingredientHelper';
@@ -102,6 +103,9 @@ export function SettingsPanel({
   const [manualFromUnit, setManualFromUnit] = useState('');
   const [manualToUnit, setManualToUnit] = useState('');
   const [zoomedIngKey, setZoomedIngKey] = useState<string | null>(null);
+  const [renamingIngKey, setRenamingIngKey] = useState<string | null>(null);
+  const [renamingIngName, setRenamingIngName] = useState('');
+  const [ingRenameMsg, setIngRenameMsg] = useState<string | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const unitSuggestions = useMemo(() => findUnitUnificationSuggestions(recipes), [recipes]);
@@ -342,7 +346,7 @@ export function SettingsPanel({
                 {migrationReport.unparsedItems.length > 0 && (
                   <details className="pt-1">
                     <summary className="cursor-pointer font-semibold text-gray-700">
-                      Nicht zerlegbare Zeilen anzeigen ({migrationReport.unparsedItems.length})
+                      Zutaten ohne Mengenangabe / Sonderzeilen anzeigen ({migrationReport.unparsedItems.length})
                     </summary>
                     <ul className="mt-2 max-h-56 overflow-y-auto divide-y divide-gray-200 bg-white rounded-lg border border-gray-200 px-2.5">
                       {migrationReport.unparsedItems.slice(0, 150).map((item, idx) => (
@@ -555,6 +559,12 @@ export function SettingsPanel({
             />
           </div>
 
+          {ingRenameMsg && (
+            <p className="text-xs font-medium text-[#1F4235] bg-[#EEF3F0] border border-[#DCE4DF] px-3 py-2 rounded-xl">
+              {ingRenameMsg}
+            </p>
+          )}
+
           <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
             {filteredIngredients.slice(0, 150).map((item) => {
               const iconUrl = iconByIngKey.get(item.key);
@@ -607,14 +617,91 @@ export function SettingsPanel({
                         —
                       </button>
                     )}
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#1A241E] truncate">{item.label}</div>
-                      <div className="text-xs text-gray-500">
-                        Schlüssel: {item.key} • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      {renamingIngKey === item.key ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={renamingIngName}
+                            onChange={(e) => setRenamingIngName(e.target.value)}
+                            onKeyDown={async (e) => {
+                              if (e.key === 'Enter' && renamingIngName.trim()) {
+                                const { updatedRecipes, renamedCount } = renameIngredientInRecipes(
+                                  recipes,
+                                  item.key,
+                                  renamingIngName
+                                );
+                                if (updatedRecipes.length > 0) {
+                                  await onMigrateIngredients(updatedRecipes);
+                                }
+                                setIngRenameMsg(
+                                  `„${item.label}“ → „${renamingIngName.trim()}“ in ${updatedRecipes.length} Rezepten (${renamedCount}×) umbenannt.`
+                                );
+                                setRenamingIngKey(null);
+                              } else if (e.key === 'Escape') {
+                                setRenamingIngKey(null);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-gray-300 text-sm w-44 min-h-0"
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            disabled={migrating || !renamingIngName.trim()}
+                            onClick={async () => {
+                              setMigrating(true);
+                              try {
+                                const { updatedRecipes, renamedCount } = renameIngredientInRecipes(
+                                  recipes,
+                                  item.key,
+                                  renamingIngName
+                                );
+                                if (updatedRecipes.length > 0) {
+                                  await onMigrateIngredients(updatedRecipes);
+                                }
+                                setIngRenameMsg(
+                                  `„${item.label}“ → „${renamingIngName.trim()}“ in ${updatedRecipes.length} Rezepten (${renamedCount}×) umbenannt.`
+                                );
+                                setRenamingIngKey(null);
+                              } finally {
+                                setMigrating(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#1F4235] text-white text-xs font-semibold min-h-0"
+                          >
+                            Speichern
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingIngKey(null)}
+                            className="px-2 py-1 rounded-lg border border-gray-300 text-xs min-h-0"
+                          >
+                            Abbrechen
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="text-sm font-semibold text-[#1A241E] truncate">{item.label}</div>
+                          <div className="text-xs text-gray-500">
+                            Schlüssel: {item.key} • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingIngKey(item.key);
+                        setRenamingIngName(item.label);
+                      }}
+                      className="p-1.5 rounded-lg bg-white border border-gray-300 text-gray-700 hover:bg-[#EEF3F0] hover:text-[#1F4235] min-h-0"
+                      title={`„${item.label}“ in allen ${item.count} Rezepten umbenennen`}
+                      aria-label="Zutat umbenennen"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onShowIngredientRecipes(item.key, item.label)}

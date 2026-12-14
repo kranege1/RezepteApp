@@ -220,7 +220,7 @@ const LEADING_ADJ_RE =
   /^(fein\s+|grob\s+|klein\s+|kl\.?\s+)?(gehackte[rns]?|getrocknete[rns]?|frische[rns]?|geriebene[rns]?|geschälte[rns]?|zerlassene[rns]?|geschmolzene[rns]?|weiche[rns]?|kalte[rns]?|warme[rns]?|lauwarme[rns]?|passierte[rns]?|geschrotete[rns]?|geröstete[rns]?|altbackene[rns]?|reife[rns]?|säuerliche[rns]?|mehligkochende[rns]?|festkochende[rns]?|vorwiegend\s+festkochende[rns]?|kleine[rns]?|große[rns]?|mittelgroße[rns]?)\s+/i;
 
 const TRAILING_NOTE_RE =
-  /\s+((?:kl\.?\s+|klein\s+|fein\s+|grob\s+|ganz\s+|frisch\s+)?(?:gehackt|verrieben|gerieben|geschnitten|gewürfelt|geschält|entkernt|geputzt|abgetropft|getrocknet|passiert|zerlassen|geschmolzen|gekocht|geröstet|aufgeschlagen|steif\s+geschlagen|halbiert|geviertelt|zerdrückt|zerkleinert)|in\s+(?:scheiben|würfel|würfeln|ringe|streifen|spalten|stücken)|nach\s+(?:geschmack|gusto|bedarf)|zum\s+(?:bestreuen|garnieren|braten|backen|wälzen|beträufeln|kochen|anrichten)|optional|eventuell|\+)$/i;
+  /\s+((?:kl\.?\s+|klein\s+|fein\s+|grob\s+|ganz\s+|frisch\s+)?(?:gehackt|verrieben|gerieben|geschnitten|gewürfelt|geschält|entkernt|geputzt|abgetropft|getrocknet|passiert|zerlassen|geschmolzen|gekocht|geröstet|aufgeschlagen|steif\s+geschlagen|halbiert|geviertelt|zerdrückt|zerkleinert)|in\s+(?:scheiben|würfel|würfeln|ringe|streifen|spalten|stücken)|nach\s+(?:geschmack|gusto|bedarf)|für\s+(?:die\s+form|das\s+blech|den\s+teig|die\s+fülle|die\s+füllung|die\s+soße|die\s+sauce)|zum\s+(?:bestreuen|garnieren|braten|backen|wälzen|beträufeln|kochen|anrichten)|optional|eventuell|\+)$/i;
 
 /**
  * Zerlegt eine Zutat sauber in Menge, Einheit, Zutat selbst und Zusatz (Note),
@@ -249,6 +249,13 @@ export function splitIngredientParts(ing: Ingredient, scaledQty?: number): Ingre
   if (jeMatch && !qtyText) {
     qtyText = jeMatch[1];
     name = jeMatch[2].trim();
+  }
+
+  // "etwas Zimt" -> qty="etwas", name="Zimt"
+  const etwasMatch = name.match(/^(etwas|wenig)\s+(.*)$/i);
+  if (etwasMatch && !qtyText && !unit && etwasMatch[2].trim().length >= 3) {
+    qtyText = etwasMatch[1].toLowerCase();
+    name = etwasMatch[2].trim();
   }
 
   // Führende Menge extrahieren, falls quantity/qtyText noch leer (z. B. "1/2", "1-2", "ca. 250", "½")
@@ -562,4 +569,50 @@ export function applyUnitReplacements(
   }
 
   return updated;
+}
+
+/**
+ * Benennt eine Zutat (anhand ihres normalisierten Schlüssels) in allen betroffenen Rezepten um.
+ */
+export function renameIngredientInRecipes(
+  recipes: Recipe[],
+  oldKey: string,
+  newName: string
+): { updatedRecipes: Recipe[]; renamedCount: number } {
+  const cleanNew = newName.trim();
+  if (!cleanNew) return { updatedRecipes: [], renamedCount: 0 };
+
+  const updatedRecipes: Recipe[] = [];
+  let renamedCount = 0;
+  const now = new Date().toISOString();
+
+  for (const r of recipes) {
+    if (r.status === 'deleted') continue;
+    let recipeChanged = false;
+    const nextIngredients = r.ingredients.map((ing) => {
+      const base = splitIngredientParts(ing).name;
+      if (normalizeIngredientKey(base) === oldKey) {
+        if (ing.name.trim() !== cleanNew) {
+          recipeChanged = true;
+          renamedCount += 1;
+          return {
+            ...ing,
+            name: cleanNew,
+          };
+        }
+      }
+      return ing;
+    });
+
+    if (recipeChanged) {
+      updatedRecipes.push({
+        ...r,
+        ingredients: nextIngredients,
+        version: (r.version ?? 1) + 1,
+        updatedAt: now,
+      });
+    }
+  }
+
+  return { updatedRecipes, renamedCount };
 }
