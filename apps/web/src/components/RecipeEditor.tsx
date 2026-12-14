@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ArrowDown, ArrowUp, Plus, Save, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   MAIN_CATEGORIES,
   SUB_CATEGORIES,
@@ -11,13 +11,171 @@ import {
   type Step,
 } from '@rezepte/shared';
 
+const DEFAULT_UNITS = [
+  'g',
+  'dag',
+  'kg',
+  'ml',
+  'l',
+  'EL',
+  'TL',
+  'Stück',
+  'Prise',
+  'Pkg.',
+  'Pck.',
+  'Becher',
+  'Tasse',
+  'Dose',
+  'Glas',
+  'Bund',
+  'Zweig',
+  'Zehe',
+  'Scheibe',
+  'Handvoll',
+  'Spritzer',
+  'Schuss',
+];
+
+interface ComboInputProps {
+  value: string;
+  onChange: (val: string) => void;
+  options: string[];
+  placeholder?: string;
+  className?: string;
+  maxItems?: number;
+}
+
+function ComboInput({ value, onChange, options, placeholder, className = '', maxItems = 30 }: ComboInputProps) {
+  const [open, setOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = showAll ? '' : value.trim().toLowerCase();
+    if (!q) return options.slice(0, maxItems);
+    const prefix: string[] = [];
+    const sub: string[] = [];
+    for (const opt of options) {
+      const low = opt.toLowerCase();
+      if (low.startsWith(q)) prefix.push(opt);
+      else if (low.includes(q)) sub.push(opt);
+      if (prefix.length + sub.length >= maxItems * 2) break;
+    }
+    return [...prefix, ...sub].slice(0, maxItems);
+  }, [options, value, showAll, maxItems]);
+
+  return (
+    <div ref={wrapRef} className={`relative ${className}`}>
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          value={value}
+          onFocus={() => {
+            setShowAll(false);
+            setOpen(true);
+          }}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setShowAll(false);
+            setOpen(true);
+            setActiveIdx(-1);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setOpen(true);
+              setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActiveIdx((i) => Math.max(0, i - 1));
+            } else if (e.key === 'Enter' && open && activeIdx >= 0 && filtered[activeIdx]) {
+              e.preventDefault();
+              onChange(filtered[activeIdx]);
+              setOpen(false);
+            } else if (e.key === 'Escape') {
+              setOpen(false);
+            }
+          }}
+          placeholder={placeholder}
+          className="w-full pl-2.5 pr-7 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
+        />
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => {
+            setShowAll((s) => !open || !s);
+            setOpen((v) => !v);
+          }}
+          aria-label="Auswahl öffnen"
+          className="absolute right-1 p-1 text-gray-400 hover:text-gray-700 min-h-0"
+        >
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      {open && filtered.length > 0 && (
+        <ul className="absolute left-0 right-0 mt-1 max-h-52 overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-lg z-40 py-1 text-sm">
+          {filtered.map((opt, idx) => (
+            <li key={opt}>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onChange(opt);
+                  setOpen(false);
+                }}
+                className={`w-full text-left px-3 py-1.5 hover:bg-[#EEF3F0] min-h-0 ${
+                  idx === activeIdx ? 'bg-[#EEF3F0] font-semibold text-[#1F4235]' : 'text-gray-800'
+                }`}
+              >
+                {opt}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 interface RecipeEditorProps {
   recipe?: Recipe;
+  knownUnits?: string[];
+  knownIngredients?: string[];
   onSave: (updated: Recipe) => Promise<void>;
   onCancel: () => void;
 }
 
-export function RecipeEditor({ recipe, onSave, onCancel }: RecipeEditorProps) {
+export function RecipeEditor({
+  recipe,
+  knownUnits = [],
+  knownIngredients = [],
+  onSave,
+  onCancel,
+}: RecipeEditorProps) {
+  const unitOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const u of [...DEFAULT_UNITS, ...knownUnits]) {
+      const clean = u.trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [knownUnits]);
   const isNew = !recipe;
   const recipeId = recipe?.id ?? crypto.randomUUID();
 
@@ -269,27 +427,29 @@ export function RecipeEditor({ recipe, onSave, onCancel }: RecipeEditorProps) {
                 placeholder="Menge"
                 className="w-20 px-2.5 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
               />
-              <input
-                type="text"
+              <ComboInput
                 value={ing.unit ?? ''}
-                onChange={(e) =>
+                onChange={(val) =>
                   setIngredients(
-                    ingredients.map((item) => (item.id === ing.id ? { ...item, unit: e.target.value || undefined } : item))
+                    ingredients.map((item) => (item.id === ing.id ? { ...item, unit: val || undefined } : item))
                   )
                 }
+                options={unitOptions}
                 placeholder="Einheit"
-                className="w-20 px-2.5 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
+                className="w-24 shrink-0"
+                maxItems={25}
               />
-              <input
-                type="text"
+              <ComboInput
                 value={ing.name}
-                onChange={(e) =>
+                onChange={(val) =>
                   setIngredients(
-                    ingredients.map((item) => (item.id === ing.id ? { ...item, name: e.target.value } : item))
+                    ingredients.map((item) => (item.id === ing.id ? { ...item, name: val } : item))
                   )
                 }
-                placeholder="Zutat (z. B. Mehl, Type 405)"
-                className="flex-1 min-w-[140px] px-2.5 py-2 rounded-lg border border-gray-300 text-sm bg-white min-h-0"
+                options={knownIngredients}
+                placeholder="Zutat (tippen zum Suchen…)"
+                className="flex-1 min-w-[160px]"
+                maxItems={25}
               />
               <div className="flex items-center gap-1">
                 <button

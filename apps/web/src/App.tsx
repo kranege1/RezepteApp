@@ -178,6 +178,29 @@ export function App() {
     return map;
   }, [ingredientIcons]);
 
+  const { knownUnits, knownIngredients } = useMemo(() => {
+    const unitCounts = new Map<string, number>();
+    const ingCounts = new Map<string, number>();
+    for (const r of recipes) {
+      for (const ing of r.ingredients) {
+        const u = ing.unit?.trim();
+        if (u) unitCounts.set(u, (unitCounts.get(u) ?? 0) + 1);
+        const name = ing.name.trim();
+        if (name && !isNonIngredientMetadata(name)) {
+          ingCounts.set(name, (ingCounts.get(name) ?? 0) + 1);
+        }
+      }
+    }
+    return {
+      knownUnits: Array.from(unitCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([u]) => u),
+      knownIngredients: Array.from(ingCounts.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de'))
+        .map(([n]) => n),
+    };
+  }, [recipes]);
+
   useEffect(() => {
     try {
       localStorage.setItem('rezepte_selected_sources', JSON.stringify(selectedSourceIds));
@@ -909,6 +932,8 @@ export function App() {
         {tab === 'recipes' && editingMode && (
           <RecipeEditor
             recipe={editingMode === 'edit' && selectedRecipe ? selectedRecipe : undefined}
+            knownUnits={knownUnits}
+            knownIngredients={knownIngredients}
             onSave={async (saved) => {
               await offlineDb.recipes.put(saved);
               pushRecipeToCloud(saved);
