@@ -4,6 +4,7 @@ import type { Recipe } from '@rezepte/shared';
 import {
   applyUnitReplacements,
   buildIngredientSearchTerm,
+  deleteIngredientFromRecipes,
   findUnitUnificationSuggestions,
   isNonIngredientMetadata,
   migrateIngredientsToSchema,
@@ -670,6 +671,42 @@ export function SettingsPanel({
                             className="px-2.5 py-1 rounded-lg bg-[#1F4235] text-white text-xs font-semibold min-h-0"
                           >
                             Speichern
+                          </button>
+                          <button
+                            type="button"
+                            disabled={migrating}
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  `Zutat „${item.label}“ wirklich aus allen ${item.count} Rezepten (und ihr Bildchen) löschen?`
+                                )
+                              ) {
+                                return;
+                              }
+                              setMigrating(true);
+                              try {
+                                const { updatedRecipes, removedCount } = deleteIngredientFromRecipes(
+                                  recipes,
+                                  item.key
+                                );
+                                if (updatedRecipes.length > 0) {
+                                  await onMigrateIngredients(updatedRecipes);
+                                }
+                                if (iconUrl) {
+                                  await onDeleteIngredientIcon(item.key);
+                                }
+                                setIngRenameMsg(
+                                  `„${item.label}“ aus ${updatedRecipes.length} Rezepten (${removedCount}×) entfernt.`
+                                );
+                                setRenamingIngKey(null);
+                              } finally {
+                                setMigrating(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-100 min-h-0"
+                            title={`Aus allen ${item.count} Rezepten löschen`}
+                          >
+                            Aus {item.count} Rezepten löschen
                           </button>
                           <button
                             type="button"

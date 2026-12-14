@@ -616,3 +616,38 @@ export function renameIngredientInRecipes(
 
   return { updatedRecipes, renamedCount };
 }
+
+/**
+ * Entfernt eine Zutat (anhand ihres normalisierten Schlüssels) vollständig aus allen betroffenen Rezepten.
+ */
+export function deleteIngredientFromRecipes(
+  recipes: Recipe[],
+  targetKey: string
+): { updatedRecipes: Recipe[]; removedCount: number } {
+  const updatedRecipes: Recipe[] = [];
+  let removedCount = 0;
+  const now = new Date().toISOString();
+
+  for (const r of recipes) {
+    if (r.status === 'deleted') continue;
+    const nextIngredients = r.ingredients.filter((ing) => {
+      const base = splitIngredientParts(ing).name;
+      if (normalizeIngredientKey(base) === targetKey) {
+        removedCount += 1;
+        return false;
+      }
+      return true;
+    });
+
+    if (nextIngredients.length !== r.ingredients.length) {
+      updatedRecipes.push({
+        ...r,
+        ingredients: nextIngredients,
+        version: (r.version ?? 1) + 1,
+        updatedAt: now,
+      });
+    }
+  }
+
+  return { updatedRecipes, removedCount };
+}
