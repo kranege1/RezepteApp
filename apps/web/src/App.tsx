@@ -1620,7 +1620,9 @@ export function App() {
             <section className="space-y-3">
               <h3 className="text-lg font-bold">Zubereitung</h3>
               <ol className="space-y-3">
-                {selectedRecipe.steps.map((step, idx) => (
+                {selectedRecipe.steps
+                  .filter((step) => !/^\s*nicht\s*im\s*access(?:\s*\d+)?\s*$/i.test(step.text))
+                  .map((step, idx) => (
                   <li key={step.id} className="p-3.5 rounded-xl bg-[#F7F8F6] text-sm sm:text-base leading-relaxed">
                     <span className="font-bold text-[#1F4235] mr-2">{idx + 1}.</span>
                     {step.text}

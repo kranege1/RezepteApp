@@ -604,10 +604,18 @@ export function renameIngredientInRecipes(
       return ing;
     });
 
+    const nextSteps = r.steps
+      .filter((s) => !/^\s*nicht\s*im\s*access(?:\s*\d+)?\s*$/i.test(s.text))
+      .map((s, idx) => ({ ...s, position: idx }));
+    if (nextSteps.length !== r.steps.length) {
+      recipeChanged = true;
+    }
+
     if (recipeChanged) {
       updatedRecipes.push({
         ...r,
         ingredients: nextIngredients,
+        steps: nextSteps,
         version: (r.version ?? 1) + 1,
         updatedAt: now,
       });

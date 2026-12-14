@@ -318,7 +318,7 @@ export function parseStepsBlock(recipeId: string, rawText: string): Step[] {
   const rawParagraphs = cleaned
     .split(/\n+/)
     .map((p) => p.trim())
-    .filter(Boolean);
+    .filter((p) => Boolean(p) && !/^\s*nicht\s*im\s*access(?:\s*\d+)?\s*$/i.test(p));
 
   return rawParagraphs.map((text, idx) => ({
     id: deterministicUuid(`${recipeId}:step:${idx}`),
