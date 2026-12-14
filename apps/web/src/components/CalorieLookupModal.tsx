@@ -30,6 +30,8 @@ export function CalorieLookupModal({
   const [pieceInput, setPieceInput] = useState(
     currentEntry?.gramsPerPiece ? String(currentEntry.gramsPerPiece) : ''
   );
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const runSearch = async (q: string) => {
     const trimmed = q.trim();
@@ -58,11 +60,16 @@ export function CalorieLookupModal({
     const kcal = Number.parseFloat(kcalInput.replace(',', '.'));
     if (!Number.isFinite(kcal) || kcal < 0) return;
     const piece = pieceInput.trim() ? Number.parseFloat(pieceInput.replace(',', '.')) : undefined;
-    await onSave(ingKey, {
-      kcalPer100: Math.round(kcal),
-      ...(piece && Number.isFinite(piece) && piece > 0 ? { gramsPerPiece: Math.round(piece * 10) / 10 } : {}),
-    });
-    onClose();
+    setSaving(true);
+    try {
+      await onSave(ingKey, {
+        kcalPer100: Math.round(kcal),
+        ...(piece && Number.isFinite(piece) && piece > 0 ? { gramsPerPiece: Math.round(piece * 10) / 10 } : {}),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -137,36 +144,42 @@ export function CalorieLookupModal({
                 Treffer aus dem Internet (antippen zum Übernehmen):
               </div>
               <div className="divide-y divide-gray-100 border border-[#DCE4DF] rounded-xl overflow-hidden max-h-48 overflow-y-auto">
-                {results.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={async () => {
-                      await onSave(ingKey, {
-                        kcalPer100: r.kcalPer100,
-                        ...(r.gramsPerPiece ? { gramsPerPiece: r.gramsPerPiece } : {}),
-                      });
-                      onClose();
-                    }}
-                    className="w-full text-left px-3 py-2 hover:bg-[#EEF3F0] flex items-center justify-between gap-2 min-h-0"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#1A241E] truncate">{r.label}</div>
-                      <div className="text-[11px] text-gray-500">
-                        {r.source}
-                        {r.unitHint && r.unitHint !== 'pro 100 g/ml' ? ` · ${r.unitHint}` : ''}
+                {results.map((r) => {
+                  const isSelected = selectedCandidateId === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCandidateId(r.id);
+                        setKcalInput(String(r.kcalPer100));
+                        setPieceInput(r.gramsPerPiece ? String(r.gramsPerPiece) : '');
+                      }}
+                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 min-h-0 transition ${
+                        isSelected ? 'bg-[#DCE8E1] ring-1 ring-inset ring-[#2F5D50]' : 'hover:bg-[#EEF3F0]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#1A241E] truncate">
+                          {isSelected ? '✓ ' : ''}
+                          {r.label}
+                        </div>
+                        <div className="text-[11px] text-gray-500">
+                          {r.source}
+                          {r.unitHint && r.unitHint !== 'pro 100 g/ml' ? ` · ${r.unitHint}` : ''}
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="inline-block px-2 py-0.5 rounded-full bg-[#EEF3F0] text-[#1F4235] text-xs font-bold tabular-nums">
-                        {r.kcalPer100} kcal/100g
-                      </span>
-                      {r.gramsPerPiece && (
-                        <div className="text-[10px] text-gray-500 mt-0.5">{r.gramsPerPiece} g/Stk.</div>
-                      )}
-                    </div>
-                  </button>
-                ))}
+                      <div className="text-right shrink-0">
+                        <span className="inline-block px-2 py-0.5 rounded-full bg-[#EEF3F0] text-[#1F4235] text-xs font-bold tabular-nums">
+                          {r.kcalPer100} kcal/100g
+                        </span>
+                        {r.gramsPerPiece && (
+                          <div className="text-[10px] text-gray-500 mt-0.5">{r.gramsPerPiece} g/Stk.</div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -232,9 +245,10 @@ export function CalorieLookupModal({
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 rounded-xl bg-[#1F4235] text-white text-xs font-semibold hover:bg-[#2A5746] min-h-0"
+                disabled={saving || !kcalInput.trim()}
+                className="px-4 py-1.5 rounded-xl bg-[#1F4235] text-white text-xs font-semibold hover:bg-[#2A5746] disabled:opacity-50 min-h-0"
               >
-                Speichern
+                {saving ? 'Speichere…' : 'Speichern'}
               </button>
             </div>
           </div>

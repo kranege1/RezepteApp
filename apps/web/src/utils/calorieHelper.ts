@@ -430,6 +430,9 @@ export function lookupCalorieEntry(
   if (overrides[key]) {
     return { key, entry: overrides[key], isZeroCalorie: overrides[key].kcalPer100 === 0 };
   }
+  if (key === 'backhefe' && overrides['hefe']) {
+    return { key: 'hefe', entry: overrides['hefe'], isZeroCalorie: overrides['hefe'].kcalPer100 === 0 };
+  }
   if (DEFAULT_CALORIE_DB[key]) {
     return { key, entry: DEFAULT_CALORIE_DB[key], isZeroCalorie: DEFAULT_CALORIE_DB[key].kcalPer100 === 0 };
   }

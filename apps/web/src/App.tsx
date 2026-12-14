@@ -313,6 +313,10 @@ export function App() {
     setServings(r.servings ?? 4);
     setEditingIngId(null);
     setSuggestInfo(null);
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+    });
   };
 
   const fetchIngredientSuggestion = async (recipeTitle: string, ingredientName: string) => {

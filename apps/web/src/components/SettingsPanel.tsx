@@ -577,7 +577,9 @@ export function SettingsPanel({
             {filteredIngredients.slice(0, 150).map((item) => {
               const iconUrl = iconByIngKey.get(item.key);
               const isZoomed = zoomedIngKey === item.key;
-              const calLookup = lookupCalorieEntry(item.label, calorieOverrides);
+              const calLookup = calorieOverrides[item.key]
+                ? { key: item.key, entry: calorieOverrides[item.key], isZeroCalorie: calorieOverrides[item.key].kcalPer100 === 0 }
+                : lookupCalorieEntry(item.label, calorieOverrides);
               return (
                 <div
                   key={item.key}
@@ -1007,7 +1009,10 @@ export function SettingsPanel({
         <CalorieLookupModal
           ingKey={calorieModalTarget.key}
           label={calorieModalTarget.label}
-          currentEntry={lookupCalorieEntry(calorieModalTarget.label, calorieOverrides).entry}
+          currentEntry={
+            calorieOverrides[calorieModalTarget.key] ??
+            lookupCalorieEntry(calorieModalTarget.label, calorieOverrides).entry
+          }
           hasOverride={Boolean(calorieOverrides[calorieModalTarget.key])}
           isOnline={isOnline}
           onSave={onUpdateCalorieOverride}
