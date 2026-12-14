@@ -592,8 +592,8 @@ export function SettingsPanel({
                         <img
                           src={iconUrl}
                           alt={item.label}
-                          className={`w-10 h-10 rounded-full object-cover border border-[#DCE4DF] transition-transform duration-150 hover:scale-[2.3] hover:z-30 hover:shadow-xl relative ${
-                            isZoomed ? 'scale-[2.6] z-30 shadow-xl ring-2 ring-[#1F4235]' : ''
+                          className={`w-10 h-10 rounded-full object-cover border border-[#DCE4DF] transition hover:ring-2 hover:ring-[#2F5D50] ${
+                            isZoomed ? 'ring-2 ring-[#1F4235]' : ''
                           }`}
                         />
                       </button>
@@ -653,6 +653,52 @@ export function SettingsPanel({
               </p>
             )}
           </div>
+
+          {zoomedIngKey && iconByIngKey.get(zoomedIngKey) && (() => {
+            const zoomedItem = ingredientCatalog.find((i) => i.key === zoomedIngKey);
+            return (
+              <div
+                className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+                onClick={() => setZoomedIngKey(null)}
+              >
+                <div
+                  className="bg-white rounded-2xl p-4 shadow-2xl border border-[#DCE4DF] flex flex-col items-center gap-3 max-w-xs w-full"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <img
+                    src={iconByIngKey.get(zoomedIngKey)!}
+                    alt={zoomedItem?.label || zoomedIngKey}
+                    className="w-48 h-48 rounded-2xl object-cover border border-gray-200 bg-[#EEF3F0]"
+                  />
+                  <div className="text-center">
+                    <div className="font-bold text-base text-[#1A241E]">{zoomedItem?.label || zoomedIngKey}</div>
+                    <div className="text-xs text-gray-500">Schlüssel: {zoomedIngKey}</div>
+                  </div>
+                  <div className="flex gap-2 w-full">
+                    <button
+                      type="button"
+                      disabled={!isOnline}
+                      onClick={() => {
+                        const lbl = zoomedItem?.label || zoomedIngKey;
+                        setZoomedIngKey(null);
+                        onSearchIngredientIcon(lbl);
+                      }}
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#EEF3F0] text-[#1F4235] text-xs font-semibold disabled:opacity-50"
+                    >
+                      <Globe className="w-3.5 h-3.5" /> Neu definieren
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setZoomedIngKey(null)}
+                      className="px-4 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-semibold"
+                    >
+                      Schließen
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
