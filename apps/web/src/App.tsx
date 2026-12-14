@@ -78,6 +78,7 @@ export function App() {
   const [query, setQuery] = useState('');
   const [ingredientInput, setIngredientInput] = useState('');
   const [ingredientChips, setIngredientChips] = useState<string[]>([]);
+  const [selectedIngKeyFilter, setSelectedIngKeyFilter] = useState<{ key: string; label: string } | null>(null);
   const [selectedMainCat, setSelectedMainCat] = useState<string>('');
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>(() => {
     try {
@@ -227,6 +228,7 @@ export function App() {
   const hasActiveSearch =
     query.trim().length > 0 ||
     ingredientChips.length > 0 ||
+    Boolean(selectedIngKeyFilter) ||
     Boolean(selectedMainCat) ||
     selectedSourceIds.length > 0 ||
     statusFilter !== 'published';
@@ -253,10 +255,18 @@ export function App() {
           return validSubIds.has(h.recipe.categoryId);
         });
 
-    const filtered =
+    const sourceFiltered =
       selectedSourceIds.length === 0
         ? catFiltered
         : catFiltered.filter((h) => selectedSourceIds.includes(getRecipeSourceGroup(h.recipe).id));
+
+    const filtered = !selectedIngKeyFilter
+      ? sourceFiltered
+      : sourceFiltered.filter((h) =>
+          h.recipe.ingredients.some(
+            (ing) => normalizeIngredientKey(splitIngredientParts(ing).name) === selectedIngKeyFilter.key
+          )
+        );
 
     if (hasActiveSearch) return filtered;
 
@@ -269,7 +279,7 @@ export function App() {
       [copy[i], copy[j]] = [copy[j], copy[i]];
     }
     return copy;
-  }, [recipes, query, ingredientChips, statusFilter, selectedMainCat, selectedSourceIds, hasActiveSearch, shuffleSeed]);
+  }, [recipes, query, ingredientChips, statusFilter, selectedMainCat, selectedSourceIds, selectedIngKeyFilter, hasActiveSearch, shuffleSeed]);
 
   const openRecipe = (r: Recipe) => {
     setSelectedRecipe(r);
@@ -944,6 +954,17 @@ export function App() {
               deleteIngredientIconFromCloud(key);
               await loadData();
             }}
+            onShowIngredientRecipes={(ingKey, label) => {
+              setQuery('');
+              setIngredientChips([]);
+              setSelectedMainCat('');
+              setSelectedSourceIds([]);
+              setStatusFilter('published');
+              setSelectedIngKeyFilter({ key: ingKey, label });
+              setSelectedRecipe(null);
+              setEditingMode(null);
+              setTab('recipes');
+            }}
             onSourcesChanged={() => setSourcesVersion((v) => v + 1)}
             cloudStatus={cloudStatus}
             onSyncCloud={syncWithCloud}
@@ -1015,8 +1036,16 @@ export function App() {
                     </button>
                   </div>
 
-                  {ingredientChips.length > 0 && (
+                  {(ingredientChips.length > 0 || selectedIngKeyFilter) && (
                     <div className="flex flex-wrap gap-2">
+                      {selectedIngKeyFilter && (
+                        <button
+                          onClick={() => setSelectedIngKeyFilter(null)}
+                          className="px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold"
+                        >
+                          Zutat: {selectedIngKeyFilter.label} ({selectedIngKeyFilter.key}) ✕
+                        </button>
+                      )}
                       {ingredientChips.map((chip) => (
                         <button
                           key={chip}

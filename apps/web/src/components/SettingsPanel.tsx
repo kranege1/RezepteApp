@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { Globe, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Globe, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { Recipe } from '@rezepte/shared';
 import {
   applyUnitReplacements,
@@ -67,6 +67,7 @@ interface SettingsPanelProps {
   onMigrateIngredients: (updatedRecipes: Recipe[]) => Promise<void>;
   onSearchIngredientIcon: (ingName: string) => void;
   onDeleteIngredientIcon: (key: string) => Promise<void>;
+  onShowIngredientRecipes: (ingKey: string, label: string) => void;
   onSourcesChanged: () => void;
   cloudStatus: CloudStatus;
   onSyncCloud: () => Promise<void>;
@@ -81,6 +82,7 @@ export function SettingsPanel({
   onMigrateIngredients,
   onSearchIngredientIcon,
   onDeleteIngredientIcon,
+  onShowIngredientRecipes,
   onSourcesChanged,
   cloudStatus,
   onSyncCloud,
@@ -133,7 +135,7 @@ export function SettingsPanel({
   }, [unitRecipeCounts, units]);
 
   const ingredientCatalog = useMemo(() => {
-    const map = new Map<string, { key: string; label: string; count: number }>();
+    const map = new Map<string, { key: string; label: string; recipeIds: Set<string> }>();
     for (const r of recipes) {
       if (r.status === 'deleted') continue;
       for (const ing of r.ingredients) {
@@ -144,13 +146,19 @@ export function SettingsPanel({
         if (!key || key.length < 2 || isNonIngredientMetadata(key)) continue;
         const existing = map.get(key);
         if (existing) {
-          existing.count += 1;
+          existing.recipeIds.add(r.id);
         } else {
-          map.set(key, { key, label: buildIngredientSearchTerm(baseName) || baseName, count: 1 });
+          map.set(key, {
+            key,
+            label: buildIngredientSearchTerm(baseName) || baseName,
+            recipeIds: new Set([r.id]),
+          });
         }
       }
     }
-    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'de'));
+    return Array.from(map.values())
+      .map((item) => ({ key: item.key, label: item.label, count: item.recipeIds.size }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'de'));
   }, [recipes]);
 
   const filteredIngredients = useMemo(() => {
@@ -595,6 +603,14 @@ export function SettingsPanel({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onShowIngredientRecipes(item.key, item.label)}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-gray-300 text-gray-700 text-xs font-semibold hover:bg-[#EEF3F0] hover:text-[#1F4235] min-h-0"
+                      title={`Alle ${item.count} Rezepte mit „${item.label}“ anzeigen`}
+                    >
+                      <BookOpen className="w-3.5 h-3.5" /> {item.count}
+                    </button>
                     <button
                       type="button"
                       disabled={!isOnline}
