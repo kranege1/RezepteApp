@@ -4,8 +4,10 @@ import type { Recipe } from '@rezepte/shared';
 import {
   buildIngredientSearchTerm,
   isNonIngredientMetadata,
+  migrateIngredientsToSchema,
   normalizeIngredientKey,
   splitIngredientParts,
+  type IngredientMigrationSummary,
 } from '../utils/ingredientHelper';
 import { collectSourceGroups, setCustomSourceLabel } from '../utils/sources';
 import type { CloudStatus } from '../utils/cloudSync';
@@ -60,6 +62,7 @@ interface SettingsPanelProps {
   iconByIngKey: Map<string, string>;
   units: string[];
   onUpdateUnits: (next: string[]) => void;
+  onMigrateIngredients: (updatedRecipes: Recipe[]) => Promise<void>;
   onSearchIngredientIcon: (ingName: string) => void;
   onDeleteIngredientIcon: (key: string) => Promise<void>;
   onSourcesChanged: () => void;
@@ -73,6 +76,7 @@ export function SettingsPanel({
   iconByIngKey,
   units,
   onUpdateUnits,
+  onMigrateIngredients,
   onSearchIngredientIcon,
   onDeleteIngredientIcon,
   onSourcesChanged,
@@ -88,6 +92,36 @@ export function SettingsPanel({
   const [editingSourceName, setEditingSourceName] = useState('');
   const [pinDraft, setPinDraft] = useState(() => getSavedHouseholdPin());
   const [pinSavedMsg, setPinSavedMsg] = useState<string | null>(null);
+  const [migrating, setMigrating] = useState(false);
+  const [migrationReport, setMigrationReport] = useState<IngredientMigrationSummary | null>(null);
+
+  const unitRecipeCounts = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const r of recipes) {
+      if (r.status === 'deleted') continue;
+      const seenInRecipe = new Set<string>();
+      for (const ing of r.ingredients) {
+        const u = (ing.unit || splitIngredientParts(ing).unit || '').trim();
+        if (!u) continue;
+        const low = u.toLowerCase();
+        if (!seenInRecipe.has(low)) {
+          seenInRecipe.add(low);
+          const existing = counts.get(low);
+          if (existing) existing.count += 1;
+          else counts.set(low, { label: u, count: 1 });
+        }
+      }
+    }
+    return counts;
+  }, [recipes]);
+
+  const extraRecipeUnits = useMemo(() => {
+    const managedLow = new Set(units.map((u) => u.toLowerCase()));
+    return Array.from(unitRecipeCounts.entries())
+      .filter(([low]) => !managedLow.has(low))
+      .map(([, val]) => val)
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'de'));
+  }, [unitRecipeCounts, units]);
 
   const ingredientCatalog = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
@@ -197,23 +231,104 @@ export function SettingsPanel({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {units.map((unit) => (
-              <span
-                key={unit}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF3F0] text-[#1F4235] text-sm font-medium border border-[#DCE4DF]"
-              >
-                <span>{unit}</span>
-                <button
-                  type="button"
-                  onClick={() => onUpdateUnits(units.filter((u) => u !== unit))}
-                  className="text-gray-500 hover:text-red-700 min-h-0 p-0.5"
-                  title={`${unit} entfernen`}
-                  aria-label={`${unit} entfernen`}
+            {units.map((unit) => {
+              const count = unitRecipeCounts.get(unit.toLowerCase())?.count ?? 0;
+              return (
+                <span
+                  key={unit}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF3F0] text-[#1F4235] text-sm font-medium border border-[#DCE4DF]"
                 >
-                  ✕
-                </button>
-              </span>
-            ))}
+                  <span>{unit}</span>
+                  <span className="text-xs text-[#2F5D50]/80 tabular-nums">({count})</span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateUnits(units.filter((u) => u !== unit))}
+                    className="text-gray-500 hover:text-red-700 min-h-0 p-0.5"
+                    title={`${unit} entfernen`}
+                    aria-label={`${unit} entfernen`}
+                  >
+                    ✕
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+
+          {extraRecipeUnits.length > 0 && (
+            <div className="pt-3 border-t border-gray-100 space-y-2">
+              <p className="text-xs font-semibold text-gray-600">
+                Weitere in Rezepten gefundene Einheiten (antippen zum Übernehmen):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {extraRecipeUnits.slice(0, 30).map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => onUpdateUnits([...units, item.label])}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-gray-300 text-xs text-gray-700 hover:bg-[#EEF3F0] min-h-0"
+                  >
+                    + {item.label} ({item.count})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-gray-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-sm text-[#1A241E]">Zutaten dauerhaft ins 5-teilige Schema zerlegen</h4>
+                <p className="text-xs text-gray-500">
+                  Extrahiert Menge, Einheit, Zutat und Zusatz aus älteren Rezepttexten und speichert sie sauber in der Datenbank &amp; Cloud.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={migrating || recipes.length === 0}
+                onClick={async () => {
+                  setMigrating(true);
+                  try {
+                    const summary = migrateIngredientsToSchema(recipes);
+                    if (summary.updatedRecipes.length > 0) {
+                      await onMigrateIngredients(summary.updatedRecipes);
+                    }
+                    setMigrationReport(summary);
+                  } finally {
+                    setMigrating(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-bold disabled:opacity-50"
+              >
+                {migrating ? 'Zerlege & speichere…' : 'Jetzt alle Rezepte zerlegen'}
+              </button>
+            </div>
+
+            {migrationReport && (
+              <div className="p-3.5 rounded-xl bg-[#F7F8F6] border border-[#DCE4DF] space-y-2 text-xs">
+                <div className="font-semibold text-[#1F4235]">
+                  Ergebnis: {migrationReport.changedIngredients} Zutaten in {migrationReport.updatedRecipes.length}{' '}
+                  Rezepten zerlegt &amp; gespeichert • {migrationReport.alreadyCleanCount} bereits sauber •{' '}
+                  {migrationReport.unparsedItems.length} ohne Menge/Einheit (von {migrationReport.totalIngredients} gesamt).
+                </div>
+                {migrationReport.unparsedItems.length > 0 && (
+                  <details className="pt-1">
+                    <summary className="cursor-pointer font-semibold text-gray-700">
+                      Nicht zerlegbare Zeilen anzeigen ({migrationReport.unparsedItems.length})
+                    </summary>
+                    <ul className="mt-2 max-h-56 overflow-y-auto divide-y divide-gray-200 bg-white rounded-lg border border-gray-200 px-2.5">
+                      {migrationReport.unparsedItems.slice(0, 150).map((item, idx) => (
+                        <li key={idx} className="py-1.5 flex flex-wrap justify-between gap-2">
+                          <span className="font-medium text-gray-800">{item.rawText}</span>
+                          <span className="text-gray-500">
+                            {item.recipeTitle} ({item.reason})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

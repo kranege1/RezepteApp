@@ -206,6 +206,7 @@ export function buildRecipeImageSearchQuery(recipe: Recipe): string {
 }
 
 export interface IngredientParts {
+  quantity?: number;
   qtyText: string;
   unit: string;
   name: string;
@@ -226,6 +227,7 @@ const TRAILING_NOTE_RE =
  * auch bei älteren Importen ohne explizite Trennung.
  */
 export function splitIngredientParts(ing: Ingredient, scaledQty?: number): IngredientParts {
+  let quantity = scaledQty !== undefined ? scaledQty : ing.quantity;
   let qtyText =
     scaledQty !== undefined ? String(scaledQty) : (ing.displayQuantity ?? '').trim();
   let unit = (ing.unit ?? '').trim();
@@ -234,6 +236,7 @@ export function splitIngredientParts(ing: Ingredient, scaledQty?: number): Ingre
 
   if (ing.note?.trim()) {
     return {
+      quantity,
       qtyText,
       unit,
       name,
@@ -246,6 +249,25 @@ export function splitIngredientParts(ing: Ingredient, scaledQty?: number): Ingre
   if (jeMatch && !qtyText) {
     qtyText = jeMatch[1];
     name = jeMatch[2].trim();
+  }
+
+  // Führende Menge extrahieren, falls quantity/qtyText noch leer (z. B. "1/2", "1-2", "ca. 250", "½")
+  if (quantity === undefined && !qtyText) {
+    const fracMap: Record<string, number> = { '¼': 0.25, '½': 0.5, '¾': 0.75, '⅓': 0.33, '⅔': 0.67, '⅛': 0.125 };
+    const leadQty = name.match(/^(?:(?:ca\.?|etwa|circa)\s*)?(\d+(?:[.,]\d+)?(?:\s*[-–/]\s*\d+(?:[.,]\d+)?)?|[¼½¾⅓⅔⅛])\s+(.*)$/i);
+    if (leadQty) {
+      const rawQ = leadQty[1].trim();
+      qtyText = rawQ;
+      if (fracMap[rawQ] !== undefined) {
+        quantity = fracMap[rawQ];
+      } else if (/^\d+\s*\/\s*\d+$/.test(rawQ)) {
+        const [a, b] = rawQ.split('/').map(Number);
+        if (b > 0) quantity = Math.round((a / b) * 100) / 100;
+      } else if (/^\d+(?:[.,]\d+)?$/.test(rawQ)) {
+        quantity = Number(rawQ.replace(',', '.'));
+      }
+      name = leadQty[2].trim();
+    }
   }
 
   // Klammerzusätze am Ende oder in der Mitte -> Zusatz
@@ -311,9 +333,100 @@ export function splitIngredientParts(ing: Ingredient, scaledQty?: number): Ingre
   }
 
   return {
+    quantity,
     qtyText,
     unit,
     name: name || ing.name.trim(),
     note: noteParts.join(', '),
+  };
+}
+
+export interface IngredientMigrationSummary {
+  updatedRecipes: Recipe[];
+  totalIngredients: number;
+  changedIngredients: number;
+  alreadyCleanCount: number;
+  unparsedItems: Array<{ recipeTitle: string; rawText: string; reason: string }>;
+}
+
+/**
+ * Zerlegt bestehende Zutaten-Einträge dauerhaft in das 5-teilige Schema (quantity, unit, name, note).
+ */
+export function migrateIngredientsToSchema(recipes: Recipe[]): IngredientMigrationSummary {
+  const updatedRecipes: Recipe[] = [];
+  let totalIngredients = 0;
+  let changedIngredients = 0;
+  let alreadyCleanCount = 0;
+  const unparsedItems: Array<{ recipeTitle: string; rawText: string; reason: string }> = [];
+
+  for (const r of recipes) {
+    if (r.status === 'deleted') continue;
+    let recipeChanged = false;
+    const nextIngredients = r.ingredients.map((ing) => {
+      totalIngredients += 1;
+      if (isNonIngredientMetadata(ing.name) && ing.quantity === undefined && !ing.displayQuantity) {
+        unparsedItems.push({
+          recipeTitle: r.title,
+          rawText: ing.name,
+          reason: 'Hinweis-/Datumszeile (keine Zutat)',
+        });
+        return ing;
+      }
+
+      const parts = splitIngredientParts(ing);
+      const nextQty = ing.quantity ?? parts.quantity;
+      const nextDisplayQty = ing.displayQuantity || parts.qtyText || undefined;
+      const nextUnit = (ing.unit || parts.unit || '').trim() || undefined;
+      const nextName = parts.name.trim() || ing.name.trim();
+      const nextNote = (ing.note || parts.note || '').trim() || undefined;
+
+      const changed =
+        nextQty !== ing.quantity ||
+        nextDisplayQty !== ing.displayQuantity ||
+        nextUnit !== ing.unit ||
+        nextName !== ing.name ||
+        nextNote !== ing.note;
+
+      if (changed) {
+        changedIngredients += 1;
+        recipeChanged = true;
+        return {
+          ...ing,
+          quantity: nextQty,
+          displayQuantity: nextDisplayQty,
+          unit: nextUnit,
+          name: nextName,
+          note: nextNote,
+        };
+      }
+
+      if (nextQty === undefined && !nextDisplayQty && !nextUnit) {
+        unparsedItems.push({
+          recipeTitle: r.title,
+          rawText: ing.name,
+          reason: 'Keine Menge/Einheit im Text angegeben',
+        });
+      } else {
+        alreadyCleanCount += 1;
+      }
+      return ing;
+    });
+
+    if (recipeChanged) {
+      updatedRecipes.push({
+        ...r,
+        ingredients: nextIngredients,
+        version: (r.version ?? 1) + 1,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  return {
+    updatedRecipes,
+    totalIngredients,
+    changedIngredients,
+    alreadyCleanCount,
+    unparsedItems,
   };
 }

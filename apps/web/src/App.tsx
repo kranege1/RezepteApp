@@ -933,6 +933,11 @@ export function App() {
               setManagedUnits(next);
               saveManagedUnits(next);
             }}
+            onMigrateIngredients={async (updatedRecipes) => {
+              await offlineDb.recipes.bulkPut(updatedRecipes);
+              await pushRecipesBatchToCloud(updatedRecipes);
+              await loadData();
+            }}
             onSearchIngredientIcon={(ingName) => openIngredientIconSearch(ingName)}
             onDeleteIngredientIcon={async (key) => {
               await offlineDb.ingredientIcons.delete(key);
