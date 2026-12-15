@@ -9,6 +9,64 @@ const TIMER_COLORS = ['#1F4235', '#2F5D50', '#6E473B', '#3E5C76', '#7A5C2E', '#4
 export type AlarmSoundType = 'beep' | 'gong' | 'bell' | 'tts';
 
 const SOUND_STORAGE_KEY = 'rezeptbuch_alarm_sound';
+const IOS_SILENT_HINT_HIDDEN_KEY = 'rezeptbuch_ios_silent_hint_hidden';
+const TIMER_STARTED_EVENT = 'rezeptbuch:timer-started';
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+let cachedBeepWavUrl: string | null = null;
+
+function getBeepWavUrl(): string {
+  if (cachedBeepWavUrl) return cachedBeepWavUrl;
+  const sampleRate = 22050;
+  const duration = 0.45;
+  const numSamples = Math.floor(sampleRate * duration);
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const env = Math.min(1, t * 40) * Math.max(0, 1 - t / duration);
+    const sample = Math.sin(2 * Math.PI * 880 * t) * 0.45 * env;
+    view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  cachedBeepWavUrl = `data:audio/wav;base64,${btoa(bin)}`;
+  return cachedBeepWavUrl;
+}
+
+function playHtmlWavAlarm() {
+  try {
+    const audio = new Audio(getBeepWavUrl());
+    audio.volume = 1;
+    void audio.play().catch(() => {});
+  } catch {
+    // ignore
+  }
+}
 
 export function computeRemainingSeconds(t: Timer, nowMs = Date.now()): number {
   if (t.state === 'paused') return t.pausedRemainingSeconds ?? t.durationSeconds;
@@ -54,6 +112,12 @@ function playAlarmSound(soundType?: AlarmSoundType, label?: string) {
     const AudioCtx =
       window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    // HTML5 <audio> WAV-Fallback (wird unter iOS als Medienwiedergabe behandelt)
+    playHtmlWavAlarm();
 
     if (chosen === 'gong') {
       [220, 330, 440].forEach((freq) => {
@@ -118,6 +182,11 @@ export async function startNewTimer(label: string, durationSeconds: number, reci
     recipeId,
   };
   await offlineDb.timers.put(timer);
+  window.dispatchEvent(
+    new CustomEvent(TIMER_STARTED_EVENT, {
+      detail: { label: timer.label, durationSeconds },
+    })
+  );
 }
 
 export function TimerBar() {
@@ -137,8 +206,22 @@ export function TimerBar() {
     return saved === 'gong' || saved === 'bell' || saved === 'tts' ? saved : 'beep';
   });
   const [showIosHelp, setShowIosHelp] = useState(false);
+  const [iosSilentPopup, setIosSilentPopup] = useState<{ label: string; durationSeconds: number } | null>(null);
+  const [dontShowIosHint, setDontShowIosHint] = useState(false);
   const repeatRemainingRef = useRef(0);
   const repeatTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const onStarted = (e: Event) => {
+      if (!isIosDevice()) return;
+      if (localStorage.getItem(IOS_SILENT_HINT_HIDDEN_KEY) === '1') return;
+      const detail = (e as CustomEvent<{ label: string; durationSeconds: number }>).detail;
+      setDontShowIosHint(false);
+      setIosSilentPopup(detail ?? { label: 'Eieruhr', durationSeconds: 0 });
+    };
+    window.addEventListener(TIMER_STARTED_EVENT, onStarted);
+    return () => window.removeEventListener(TIMER_STARTED_EVENT, onStarted);
+  }, []);
 
   const triggerTenFoldAlarm = (label: string) => {
     if (repeatTimeoutRef.current) clearTimeout(repeatTimeoutRef.current);
@@ -518,6 +601,68 @@ export function TimerBar() {
                   jeder Tipp auf „iOS-Uhr“ den echten System-Timer inkl. Sperrbildschirm.
                 </p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {iosSilentPopup && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setIosSilentPopup(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-3.5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-800">
+                <Bell className="w-5 h-5 shrink-0 text-amber-600" />
+                <h3 className="font-bold text-base">iPhone/iPad: Lautlos-Hinweis</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIosSilentPopup(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-700 min-h-0"
+                aria-label="Schließen"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-gray-700 leading-relaxed">
+              Die Eieruhr <strong>„{iosSilentPopup.label}“</strong> läuft. Der Browser kann nicht erkennen, ob dein
+              Gerät auf <strong>Lautlos</strong> steht — bei aktivem Stummschalter oder gesperrtem Bildschirm spielt iOS
+              ggf. keinen Ton ab.
+            </p>
+            <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={dontShowIosHint}
+                onChange={(e) => setDontShowIosHint(e.target.checked)}
+                className="rounded border-gray-300 text-[#1F4235] focus:ring-[#1F4235]"
+              />
+              Diesen Hinweis nicht mehr anzeigen
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => playAlarmSound(soundType, iosSilentPopup.label)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 min-h-0"
+              >
+                <Volume2 className="w-3.5 h-3.5" /> Ton testen
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (dontShowIosHint) {
+                    localStorage.setItem(IOS_SILENT_HINT_HIDDEN_KEY, '1');
+                  }
+                  setIosSilentPopup(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#1F4235] text-white text-xs font-semibold hover:bg-[#2A5746] min-h-0"
+              >
+                OK, verstanden
+              </button>
             </div>
           </div>
         </div>

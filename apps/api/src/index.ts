@@ -524,19 +524,32 @@ app.get('/api/calories/search', async (c) => {
 });
 
 app.get('/api/images/search', async (c) => {
-  const q = c.req.query('q')?.trim() || '';
+  const rawQ = c.req.query('q')?.trim() || '';
+  const q = rawQ.replace(/[´`’‘]/g, "'").replace(/\s+/g, ' ').trim();
   const limit = Math.min(15, Math.max(1, Number(c.req.query('limit')) || 3));
   if (!q) return c.json({ error: 'Suchbegriff fehlt', results: [] }, 400);
+
+  interface ImageHit {
+    id: string;
+    title: string;
+    thumbUrl: string;
+    fullUrl: string;
+    sourceName: string;
+    sourceUrl?: string;
+  }
+
   const tried: string[] = [];
-  try {
+
+  const runDdg = async (): Promise<{ provider: string; items: ImageHit[] }> => {
     tried.push('DuckDuckGo');
-    const tokenRes = await fetch(`https://duckduckgo.com/?q=${encodeURIComponent(q)}&iax=images&ia=images`, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)' },
-      signal: AbortSignal.timeout(5000),
-    });
-    const html = await tokenRes.text();
-    const vqdMatch = html.match(/vqd=["']?([^"'&]+)/i);
-    if (vqdMatch) {
+    try {
+      const tokenRes = await fetch(`https://duckduckgo.com/?q=${encodeURIComponent(q)}&iax=images&ia=images`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)' },
+        signal: AbortSignal.timeout(4000),
+      });
+      const html = await tokenRes.text();
+      const vqdMatch = html.match(/vqd=["']?([^"'&]+)/i);
+      if (!vqdMatch) return { provider: 'DuckDuckGo', items: [] };
       const imgRes = await fetch(
         `https://duckduckgo.com/i.js?l=de-de&o=json&q=${encodeURIComponent(q)}&vqd=${encodeURIComponent(
           vqdMatch[1]
@@ -546,192 +559,215 @@ app.get('/api/images/search', async (c) => {
             'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)',
             Referer: 'https://duckduckgo.com/',
           },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(4000),
         }
       );
-      if (imgRes.ok) {
-        const data = (await imgRes.json()) as {
-          results?: Array<{ title?: string; thumbnail?: string; image?: string; url?: string; source?: string }>;
-        };
-        const results = (data.results ?? []).slice(0, limit).map((r, idx) => ({
+      if (!imgRes.ok) return { provider: 'DuckDuckGo', items: [] };
+      const data = (await imgRes.json()) as {
+        results?: Array<{ title?: string; thumbnail?: string; image?: string; url?: string; source?: string }>;
+      };
+      return {
+        provider: 'DuckDuckGo',
+        items: (data.results ?? []).slice(0, limit).map((r, idx) => ({
           id: `ddg-${idx}`,
           title: r.title || q,
           thumbUrl: r.thumbnail || r.image || '',
           fullUrl: r.image || r.thumbnail || '',
           sourceName: r.source || 'Websuche',
           sourceUrl: r.url,
-        }));
-        if (results.length > 0) return c.json({ results, provider: 'DuckDuckGo', tried });
-      }
+        })),
+      };
+    } catch {
+      return { provider: 'DuckDuckGo', items: [] };
     }
-  } catch {
-    // Fallback to Pixabay / Pexels / Openverse
-  }
-  if (c.env.PIXABAY_API_KEY) {
+  };
+
+  const runPixabay = async (): Promise<{ provider: string; items: ImageHit[] }> => {
+    if (!c.env.PIXABAY_API_KEY) {
+      tried.push('Pixabay (kein Key)');
+      return { provider: 'Pixabay', items: [] };
+    }
     tried.push('Pixabay');
     try {
       const pxRes = await fetch(
         `https://pixabay.com/api/?key=${encodeURIComponent(c.env.PIXABAY_API_KEY)}&q=${encodeURIComponent(
           q
         )}&image_type=photo&lang=de&per_page=${Math.max(5, limit)}&safesearch=true`,
-        { signal: AbortSignal.timeout(5000) }
+        { signal: AbortSignal.timeout(4500) }
       );
-      if (pxRes.ok) {
-        const data = (await pxRes.json()) as {
-          hits?: Array<{ id: number; tags?: string; webformatURL?: string; largeImageURL?: string; pageURL?: string }>;
-        };
-        const results = (data.hits ?? []).slice(0, limit).map((r) => ({
+      if (!pxRes.ok) return { provider: 'Pixabay', items: [] };
+      const data = (await pxRes.json()) as {
+        hits?: Array<{ id: number; tags?: string; webformatURL?: string; largeImageURL?: string; pageURL?: string }>;
+      };
+      return {
+        provider: 'Pixabay',
+        items: (data.hits ?? []).slice(0, limit).map((r) => ({
           id: `px-${r.id}`,
           title: r.tags || q,
           thumbUrl: r.webformatURL || r.largeImageURL || '',
           fullUrl: r.largeImageURL || r.webformatURL || '',
           sourceName: 'Pixabay',
           sourceUrl: r.pageURL,
-        }));
-        if (results.length > 0) return c.json({ results, provider: 'Pixabay', tried });
-      }
+        })),
+      };
     } catch {
-      // Fallback to Pexels / Openverse
+      return { provider: 'Pixabay', items: [] };
     }
-  } else {
-    tried.push('Pixabay (kein Key)');
-  }
-  if (c.env.PEXELS_API_KEY) {
+  };
+
+  const runPexels = async (): Promise<{ provider: string; items: ImageHit[] }> => {
+    if (!c.env.PEXELS_API_KEY) {
+      tried.push('Pexels (kein Key)');
+      return { provider: 'Pexels', items: [] };
+    }
     tried.push('Pexels');
     try {
       const peRes = await fetch(
         `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&per_page=${Math.max(5, limit)}&locale=de-DE`,
         {
           headers: { Authorization: c.env.PEXELS_API_KEY },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(4500),
         }
       );
-      if (peRes.ok) {
-        const data = (await peRes.json()) as {
-          photos?: Array<{
-            id: number;
-            alt?: string;
-            url?: string;
-            src?: { medium?: string; large?: string; original?: string };
-          }>;
-        };
-        const results = (data.photos ?? []).slice(0, limit).map((r) => ({
+      if (!peRes.ok) return { provider: 'Pexels', items: [] };
+      const data = (await peRes.json()) as {
+        photos?: Array<{
+          id: number;
+          alt?: string;
+          url?: string;
+          src?: { medium?: string; large?: string; original?: string };
+        }>;
+      };
+      return {
+        provider: 'Pexels',
+        items: (data.photos ?? []).slice(0, limit).map((r) => ({
           id: `pe-${r.id}`,
           title: r.alt || q,
           thumbUrl: r.src?.medium || r.src?.large || '',
           fullUrl: r.src?.large || r.src?.original || r.src?.medium || '',
           sourceName: 'Pexels',
           sourceUrl: r.url,
-        }));
-        if (results.length > 0) return c.json({ results, provider: 'Pexels', tried });
-      }
+        })),
+      };
     } catch {
-      // Fallback to Openverse
+      return { provider: 'Pexels', items: [] };
     }
-  } else {
-    tried.push('Pexels (kein Key)');
-  }
-  tried.push('Openverse');
-  try {
-    const ovRes = await fetch(
-      `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=${Math.max(5, limit)}`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)',
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(5000),
-      }
-    );
-    if (ovRes.ok) {
+  };
+
+  const runOpenverse = async (): Promise<{ provider: string; items: ImageHit[] }> => {
+    tried.push('Openverse');
+    try {
+      const ovRes = await fetch(
+        `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=${Math.max(5, limit)}`,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; RezeptbuchApp/1.0)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+      if (!ovRes.ok) return { provider: 'Openverse', items: [] };
       const data = (await ovRes.json()) as {
         results?: Array<{ id: string; title?: string; thumbnail?: string; url: string; source?: string; foreign_landing_url?: string }>;
       };
-      const results = (data.results ?? []).slice(0, limit).map((r) => ({
-        id: `ov-${r.id}`,
-        title: r.title || q,
-        thumbUrl: r.thumbnail || r.url,
-        fullUrl: r.url,
-        sourceName: r.source || 'Openverse',
-        sourceUrl: r.foreign_landing_url,
-      }));
-      if (results.length > 0) return c.json({ results, provider: 'Openverse', tried });
+      return {
+        provider: 'Openverse',
+        items: (data.results ?? []).slice(0, limit).map((r) => ({
+          id: `ov-${r.id}`,
+          title: r.title || q,
+          thumbUrl: r.thumbnail || r.url,
+          fullUrl: r.url,
+          sourceName: r.source || 'Openverse',
+          sourceUrl: r.foreign_landing_url,
+        })),
+      };
+    } catch {
+      return { provider: 'Openverse', items: [] };
     }
-  } catch {
-    // Fallback to Wikipedia / TheMealDB / Open Food Facts
-  }
-  tried.push('Wikipedia (DE)');
-  try {
-    const wikiRes = await fetch(
-      `https://de.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
-        q
-      )}&redirects=1&prop=pageimages&pithumbsize=600&format=json`,
-      {
-        headers: { 'User-Agent': 'RezeptbuchApp/1.0' },
-        signal: AbortSignal.timeout(4000),
-      }
-    );
-    if (wikiRes.ok) {
+  };
+
+  const runWikipedia = async (): Promise<{ provider: string; items: ImageHit[] }> => {
+    tried.push('Wikipedia (DE)');
+    try {
+      const wikiRes = await fetch(
+        `https://de.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+          q
+        )}&redirects=1&prop=pageimages&pithumbsize=600&format=json`,
+        {
+          headers: { 'User-Agent': 'RezeptbuchApp/1.0' },
+          signal: AbortSignal.timeout(4000),
+        }
+      );
+      if (!wikiRes.ok) return { provider: 'Wikipedia (DE)', items: [] };
       const data = (await wikiRes.json()) as {
         query?: { pages?: Record<string, { pageid?: number; title?: string; thumbnail?: { source?: string } }> };
       };
-      const results = Object.values(data.query?.pages ?? {})
-        .filter((p) => p.thumbnail?.source && !p.thumbnail.source.endsWith('.svg'))
-        .slice(0, limit)
-        .map((p) => ({
-          id: `wiki-${p.pageid ?? q}`,
-          title: p.title || q,
-          thumbUrl: p.thumbnail!.source!,
-          fullUrl: p.thumbnail!.source!,
-          sourceName: 'Wikipedia (DE)',
-          sourceUrl: p.title ? `https://de.wikipedia.org/wiki/${encodeURIComponent(p.title)}` : undefined,
-        }));
-      if (results.length > 0) return c.json({ results, provider: 'Wikipedia (DE)', tried });
+      return {
+        provider: 'Wikipedia (DE)',
+        items: Object.values(data.query?.pages ?? {})
+          .filter((p) => p.thumbnail?.source && !p.thumbnail.source.endsWith('.svg'))
+          .slice(0, limit)
+          .map((p) => ({
+            id: `wiki-${p.pageid ?? q}`,
+            title: p.title || q,
+            thumbUrl: p.thumbnail!.source!,
+            fullUrl: p.thumbnail!.source!,
+            sourceName: 'Wikipedia (DE)',
+            sourceUrl: p.title ? `https://de.wikipedia.org/wiki/${encodeURIComponent(p.title)}` : undefined,
+          })),
+      };
+    } catch {
+      return { provider: 'Wikipedia (DE)', items: [] };
     }
-  } catch {
-    // Fallback to TheMealDB
-  }
-  tried.push('TheMealDB');
-  try {
-    const mealRes = await fetch(
-      `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(q)}`,
-      { signal: AbortSignal.timeout(4000) }
-    );
-    if (mealRes.ok) {
+  };
+
+  const runTheMealDb = async (): Promise<{ provider: string; items: ImageHit[] }> => {
+    tried.push('TheMealDB');
+    try {
+      const mealRes = await fetch(
+        `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(q)}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (!mealRes.ok) return { provider: 'TheMealDB', items: [] };
       const data = (await mealRes.json()) as {
         meals?: Array<{ idMeal: string; strMeal: string; strMealThumb?: string; strSource?: string }> | null;
       };
-      const results = (data.meals ?? [])
-        .filter((m) => Boolean(m.strMealThumb))
-        .slice(0, limit)
-        .map((m) => ({
-          id: `meal-${m.idMeal}`,
-          title: m.strMeal || q,
-          thumbUrl: m.strMealThumb!,
-          fullUrl: m.strMealThumb!,
-          sourceName: 'TheMealDB',
-          sourceUrl: m.strSource || undefined,
-        }));
-      if (results.length > 0) return c.json({ results, provider: 'TheMealDB', tried });
+      return {
+        provider: 'TheMealDB',
+        items: (data.meals ?? [])
+          .filter((m) => Boolean(m.strMealThumb))
+          .slice(0, limit)
+          .map((m) => ({
+            id: `meal-${m.idMeal}`,
+            title: m.strMeal || q,
+            thumbUrl: m.strMealThumb!,
+            fullUrl: m.strMealThumb!,
+            sourceName: 'TheMealDB',
+            sourceUrl: m.strSource || undefined,
+          })),
+      };
+    } catch {
+      return { provider: 'TheMealDB', items: [] };
     }
-  } catch {
-    // Fallback to Open Food Facts
-  }
-  tried.push('Open Food Facts');
-  try {
-    const offRes = await fetch(
-      `https://de.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
-        q
-      )}&search_simple=1&action=process&json=1&page_size=${Math.max(
-        5,
-        limit
-      )}&fields=code,product_name,image_front_url,image_front_small_url,url`,
-      {
-        headers: { 'User-Agent': 'RezeptbuchApp/1.0' },
-        signal: AbortSignal.timeout(4500),
-      }
-    );
-    if (offRes.ok) {
+  };
+
+  const runOpenFoodFacts = async (): Promise<{ provider: string; items: ImageHit[] }> => {
+    tried.push('Open Food Facts');
+    try {
+      const offRes = await fetch(
+        `https://de.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
+          q
+        )}&search_simple=1&action=process&json=1&page_size=${Math.max(
+          5,
+          limit
+        )}&fields=code,product_name,image_front_url,image_front_small_url,url`,
+        {
+          headers: { 'User-Agent': 'RezeptbuchApp/1.0' },
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+      if (!offRes.ok) return { provider: 'Open Food Facts', items: [] };
       const data = (await offRes.json()) as {
         products?: Array<{
           code?: string;
@@ -741,23 +777,59 @@ app.get('/api/images/search', async (c) => {
           url?: string;
         }>;
       };
-      const results = (data.products ?? [])
-        .filter((p) => Boolean(p.image_front_url || p.image_front_small_url))
-        .slice(0, limit)
-        .map((p, idx) => ({
-          id: `off-${p.code || idx}`,
-          title: p.product_name || q,
-          thumbUrl: p.image_front_small_url || p.image_front_url || '',
-          fullUrl: p.image_front_url || p.image_front_small_url || '',
-          sourceName: 'Open Food Facts',
-          sourceUrl: p.url,
-        }));
-      if (results.length > 0) return c.json({ results, provider: 'Open Food Facts', tried });
+      return {
+        provider: 'Open Food Facts',
+        items: (data.products ?? [])
+          .filter((p) => Boolean(p.image_front_url || p.image_front_small_url))
+          .slice(0, limit)
+          .map((p, idx) => ({
+            id: `off-${p.code || idx}`,
+            title: p.product_name || q,
+            thumbUrl: p.image_front_small_url || p.image_front_url || '',
+            fullUrl: p.image_front_url || p.image_front_small_url || '',
+            sourceName: 'Open Food Facts',
+            sourceUrl: p.url,
+          })),
+      };
+    } catch {
+      return { provider: 'Open Food Facts', items: [] };
     }
-  } catch {
-    // ignore
+  };
+
+  const batches = await Promise.all([
+    runDdg(),
+    runPixabay(),
+    runPexels(),
+    runOpenverse(),
+    runWikipedia(),
+    runTheMealDb(),
+    runOpenFoodFacts(),
+  ]);
+
+  const combined: ImageHit[] = [];
+  const seenUrls = new Set<string>();
+  const activeProviders: string[] = [];
+
+  for (const batch of batches) {
+    if (batch.items.length > 0) {
+      let addedFromBatch = false;
+      for (const item of batch.items) {
+        if (!item.fullUrl || seenUrls.has(item.fullUrl)) continue;
+        seenUrls.add(item.fullUrl);
+        combined.push(item);
+        addedFromBatch = true;
+        if (combined.length >= limit) break;
+      }
+      if (addedFromBatch) activeProviders.push(batch.provider);
+    }
+    if (combined.length >= limit) break;
   }
-  return c.json({ results: [], tried });
+
+  return c.json({
+    results: combined,
+    provider: activeProviders.join(' + ') || undefined,
+    tried,
+  });
 });
 
 app.get('/api/ingredients/suggest', async (c) => {

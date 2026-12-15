@@ -731,7 +731,7 @@ export function SettingsPanel({
                           <div className="text-sm font-semibold text-[#1A241E] truncate">{item.label}</div>
                           <div className="text-xs text-gray-500 flex flex-wrap items-center gap-x-2">
                             <span>
-                              Schlüssel: {item.key} • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
+                              &bdquo;{item.key}&ldquo; • in {item.count} Rezept{item.count === 1 ? '' : 'en'}
                             </span>
                             <button
                               type="button"

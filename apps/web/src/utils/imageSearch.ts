@@ -92,7 +92,7 @@ async function fetchApiImages(
 ): Promise<{ results: WebImageCandidate[]; tried: string[]; provider?: string }> {
   try {
     const res = await fetch(`/api/images/search?q=${encodeURIComponent(query)}&limit=${limit}`, {
-      signal: signal ?? AbortSignal.timeout(4500),
+      signal: signal ?? AbortSignal.timeout(10000),
     });
     if (res.ok) {
       const data = (await res.json()) as { results?: WebImageCandidate[]; tried?: string[]; provider?: string };
@@ -141,18 +141,30 @@ export async function searchWebImagesForDish(
   query: string,
   options?: { signal?: AbortSignal; limit?: number; onStage?: (stage: string, pct: number) => void }
 ): Promise<WebImageCandidate[]> {
-  const cleanQuery = query.trim();
+  const cleanQuery = query.trim().replace(/[´`’‘]/g, "'").replace(/\s+/g, ' ');
   if (!cleanQuery) return [];
   const limit = options?.limit ?? 3;
 
   options?.onStage?.(
-    `Suche „${cleanQuery}“ (DuckDuckGo → Openverse → Wikipedia → TheMealDB → Open Food Facts)…`,
+    `Suche „${cleanQuery}“ (DuckDuckGo, Openverse, Wikipedia, TheMealDB, Open Food Facts)…`,
     25
   );
   const direct = await fetchApiImages(cleanQuery, limit, options?.signal);
   if (direct.results.length > 0) {
     options?.onStage?.(`Gefunden bei ${direct.provider ?? 'Web-Suche'}`, 100);
     return direct.results;
+  }
+
+  // Bei Markennamen/Zusätzen (z. B. "Gordon's Dry Martini") auch ohne das erste Wort suchen
+  const queryWords = cleanQuery.split(' ').filter((w) => w.length >= 2);
+  if (queryWords.length >= 3) {
+    const shortQuery = queryWords.slice(1).join(' ');
+    options?.onStage?.(`Suche allgemeiner: „${shortQuery}“…`, 40);
+    const shortHit = await fetchApiImages(shortQuery, limit, options?.signal);
+    if (shortHit.results.length > 0) {
+      options?.onStage?.(`Gefunden bei ${shortHit.provider ?? 'Web-Suche'}`, 100);
+      return shortHit.results;
+    }
   }
 
   // Tippfehler-Korrektur: 3+ gleiche Buchstaben hintereinander auf 2 reduzieren (z. B. "Vanilleeeis" -> "Vanilleeis")
